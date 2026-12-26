@@ -1,4 +1,5 @@
 add_library(irc-proto STATIC
+    src/message.cpp
     src/version.cpp
 )
 
