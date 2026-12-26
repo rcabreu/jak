@@ -1,4 +1,5 @@
 add_library(irc-core STATIC
+    src/session.cpp
     src/version.cpp
 )
 
