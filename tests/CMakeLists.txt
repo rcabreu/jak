@@ -24,6 +24,7 @@ add_executable(jak_tests
     fake_server_test.cpp
     connect_test.cpp
     join_privmsg_test.cpp
+    tui_skeleton_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE
