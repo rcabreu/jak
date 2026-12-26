@@ -406,6 +406,13 @@
       "source": "backnotprop/pstack",
       "sourceType": "github"
     },
+    "ub-mode": {
+      "commit": "3da62bf3fcfd2034de41f30d920d2739e566171f",
+      "computedHash": "e0ab965e4367a86ece58520732a16d1a9bd4d5dcca3f49aabd440c7a01d300f0",
+      "skillPath": "SKILL.md",
+      "source": "unclebob/ub-mode",
+      "sourceType": "github"
+    },
     "unslop": {
       "commit": "8b6f0a1f7f2bb11009816b76701f03ed5ebb56c7",
       "computedHash": "16b4c6af803d25028b40af775bc42a1c9ce85c741c7d117054c781f8e40d6f47",
