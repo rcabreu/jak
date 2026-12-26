@@ -1,0 +1,14 @@
+add_library(irc-core STATIC
+    src/version.cpp
+)
+
+target_include_directories(irc-core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(irc-core
+    PUBLIC
+        irc-proto
+    PRIVATE
+        jak_options
+)
