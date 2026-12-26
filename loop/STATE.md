@@ -2,8 +2,8 @@
 
 ## Current
 
-- **Last completed slice.** `004-join-privmsg` via PR #5, merged at `7cadc0d` on 2026-12-26.
-- **Next slice.** `005-tui-skeleton` from `slices/BACKLOG.md`.
+- **Last completed slice.** `005-tui-skeleton` via PR #6, merged at `102d5f9` on 2026-12-26.
+- **Next slice.** `006-windows` from `slices/BACKLOG.md`.
 
 ## Completed slices
 
@@ -14,3 +14,4 @@
 | `002-fake-server` | #3 | `e104848` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 18/18 tests and 47 `[fake-server]` assertions passed |
 | `003-connect` | #4 | `ccc98af` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 25/25 tests and 68 `[connect]` assertions passed |
 | `004-join-privmsg` | #5 | `7cadc0d` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 30/30 tests and 86 `[join-privmsg]` assertions passed |
+| `005-tui-skeleton` | #6 | `102d5f9` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 35/35 tests and 32 `[tui]` assertions passed |
