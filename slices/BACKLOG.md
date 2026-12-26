@@ -1,19 +1,19 @@
-# Backlog de slices (en orden)
+# Slice backlog (in order)
 
-1. 001-parser: parsear una línea IRC (tags, prefix, command, params, trailing)
-   con tests de tabla + proptest de round-trip. Sin red, sin TUI.
-2. 002-fake-server: servidor IRC falso en tests (TCP local, guion de líneas)
-   que sirva de harness para todo lo demás.
-3. 003-connect: conectar, NICK/USER, responder PING con PONG, contra fake-server.
-4. 004-join-privmsg: JOIN, recibir PRIVMSG y mostrarlo en un buffer de texto.
-5. 005-tui-skeleton: ratatui: ventana principal, línea de estado estilo BitchX,
-   input. Snapshot tests del render a string.
-6. 006-windows: múltiples ventanas/canales, /window, /join, /part, /msg, /quit.
-7. 007-nicklist-topic: lista de nicks, topic, modos básicos.
-8. 008-tls-sasl: TLS (OpenSSL vía Asio) + SASL PLAIN.
-9. 009-config-themes: config TOML (toml++), colores/tema BitchX, scrollback.
-10. 010-ctcp-dcc: CTCP VERSION/ACTION; DCC queda fuera hasta decidirlo.
+1. 001-parser: parse one IRC line (tags, prefix, command, params, trailing)
+   with table tests + round-trip property tests. No network, no TUI.
+2. 002-fake-server: fake IRC server for tests (local TCP, scripted lines)
+   as the harness for everything else.
+3. 003-connect: connect, NICK/USER, answer PING with PONG, against fake server.
+4. 004-join-privmsg: JOIN, receive PRIVMSG, show it in a text buffer.
+5. 005-tui-skeleton: FTXUI: main window, BitchX-style status line, input.
+   Render-to-string snapshot tests.
+6. 006-windows: multiple windows/channels, /window, /join, /part, /msg, /quit.
+7. 007-nicklist-topic: nick list, topic, basic modes.
+8. 008-tls-sasl: TLS (OpenSSL via Asio) + SASL PLAIN.
+9. 009-config-themes: TOML config (toml++), BitchX colors/theme, scrollback.
+10. 010-ctcp-dcc: CTCP VERSION/ACTION; DCC stays out until decided.
 
-Cada slice se detalla en su propio archivo antes de empezar:
-objetivo, criterios de aceptación observables, tests que lo prueban,
-archivos que puede tocar, presupuesto de intentos.
+Each slice gets its own file before work starts: goal, observable
+acceptance criteria, the tests that prove it, files it may touch,
+attempt budget.

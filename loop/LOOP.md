@@ -1,19 +1,19 @@
-# El loop
+# The loop
 
-Trigger -> tomar siguiente slice de `slices/BACKLOG.md` -> agente maker
-implementa en su worktree -> checker mecánico (`scripts/verify.sh`) ->
-si falla, el error concreto vuelve al maker (máx. 5 intentos) ->
-si pasa, agente reviewer (contexto fresco, solo lectura) revisa el diff ->
-humano aprueba y mergea -> actualizar estado en `loop/STATE.md`.
+Trigger -> take next slice from `slices/BACKLOG.md` -> maker agent
+implements in its worktree -> mechanical checker (`scripts/verify.sh`) ->
+on failure, the concrete error goes back to the maker (max 5 attempts) ->
+on success, reviewer agent (fresh context, read-only) reviews the diff ->
+human approves and merges -> update state in `loop/STATE.md`.
 
 ## Roles
-- Maker: implementa un slice. No juzga su propio trabajo.
-- Checker: scripts deterministas. Es el árbitro; no se edita durante un slice.
-- Reviewer: otro agente/modelo, contexto fresco, sin permiso de edición.
-- Humano: aprueba slices, desbloquea, mergea. No escribe el código del loop.
+- Maker: implements one slice. Never judges its own work.
+- Checker: deterministic scripts. The referee; not edited during a slice.
+- Reviewer: another agent/model, fresh context, no edit permission.
+- Human: approves slices, unblocks, merges. Does not write loop code.
 
 ## Stop rules
-- 5 intentos fallidos en un slice -> escalar con reporte de qué se intentó.
-- Mismo error 3 veces -> escalar (la premisa probablemente está mal).
-- Presupuesto de tokens/tiempo por slice definido en el propio slice.
-- Nada se mergea sin verify en verde + review + aprobación humana.
+- 5 failed attempts on a slice -> escalate with a report of what was tried.
+- Same error 3 times -> escalate (the premise is probably wrong).
+- Token/time budget per slice, defined in the slice file.
+- Nothing merges without green verify + review + human approval.
