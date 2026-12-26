@@ -1,0 +1,31 @@
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+#include <irc/core/buffer.hpp>
+#include <irc/core/session.hpp>
+
+namespace irc::tui {
+
+struct ViewState {
+    std::string clockText;
+    std::string nick;
+    std::size_t windowNumber = 1;
+    std::string activeTarget;
+    std::string serverName;
+    irc::core::ConnectionState connectionState = irc::core::ConnectionState::Disconnected;
+    std::vector<irc::core::BufferEntry> entries;
+    std::string inputText;
+};
+
+struct ViewportSize {
+    int width = 80;
+    int height = 24;
+};
+
+[[nodiscard]] std::string renderToString(const ViewState &state, ViewportSize viewport);
+[[nodiscard]] std::string renderToAnsi(const ViewState &state, ViewportSize viewport);
+
+}
