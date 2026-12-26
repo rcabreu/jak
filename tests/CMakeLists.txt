@@ -1,15 +1,35 @@
+find_package(asio CONFIG REQUIRED)
 find_package(Catch2 3 CONFIG REQUIRED)
 include(Catch)
+
+add_library(jak_fake_server STATIC
+    support/fake_irc_server.cpp
+)
+
+target_include_directories(jak_fake_server PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/support
+)
+
+target_link_libraries(jak_fake_server
+    PUBLIC
+        irc-proto
+    PRIVATE
+        asio::asio
+        jak_options
+)
 
 add_executable(jak_tests
     hello_test.cpp
     parser_test.cpp
+    fake_server_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE
     irc-tui
     irc-core
     irc-proto
+    jak_fake_server
+    asio::asio
     Catch2::Catch2WithMain
     jak_options
 )
