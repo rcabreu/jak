@@ -31,7 +31,7 @@ bool isValidIdentity(const irc::core::Identity &identity) {
 }
 
 bool isValidConfig(const ConnectConfig &config) {
-    return !config.host.empty() && config.port > 0 && isValidIdentity(/*identity=*/config.identity);
+    return !config.host.empty() && config.port > 0 && isValidIdentity(config.identity);
 }
 
 std::optional<asio::ip::tcp::socket> connectTcpSocket(asio::io_context &ioContext,
@@ -69,15 +69,15 @@ struct IrcClient::Impl {
         std::lock_guard lifecycleLock(lifecycleMutex_);
         disconnectLocked();
         resetTransportState();
-        publishState(/*nextState=*/irc::core::ConnectionState::Connecting);
+        publishState(irc::core::ConnectionState::Connecting);
 
-        auto socket = connectTcpSocket(ioContext_, /*host=*/config.host, /*port=*/config.port);
+        auto socket = connectTcpSocket(ioContext_, config.host, config.port);
         if (!socket.has_value()) {
-            publishState(/*nextState=*/irc::core::ConnectionState::Disconnected);
+            publishState(irc::core::ConnectionState::Disconnected);
             return std::unexpected(ConnectError::ConnectFailed);
         }
 
-        startSession(/*socket=*/std::move(*socket), /*identity=*/std::move(config.identity));
+        startSession(std::move(*socket), std::move(config.identity));
         return {};
     }
 
@@ -113,7 +113,7 @@ struct IrcClient::Impl {
             worker_.join();
         }
 
-        publishState(/*nextState=*/irc::core::ConnectionState::Disconnected);
+        publishState(irc::core::ConnectionState::Disconnected);
     }
 
     void resetTransportState() {
@@ -138,7 +138,7 @@ struct IrcClient::Impl {
         }
 
         const auto handshake = session_->onConnected();
-        publishState(/*nextState=*/session_->state());
+        publishState(session_->state());
         enqueueMessages(handshake);
         startRead();
 
@@ -247,7 +247,7 @@ struct IrcClient::Impl {
         const auto previousState = session_->state();
         const auto replies = session_->onMessage(*parsed);
         if (session_->state() != previousState) {
-            publishState(/*nextState=*/session_->state());
+            publishState(session_->state());
         }
         enqueueMessages(replies);
     }
@@ -260,7 +260,7 @@ struct IrcClient::Impl {
         if (session_.has_value()) {
             session_->onDisconnected();
         }
-        publishState(/*nextState=*/irc::core::ConnectionState::Disconnected);
+        publishState(irc::core::ConnectionState::Disconnected);
     }
 
     void closeSocket() {
@@ -305,7 +305,7 @@ IrcClient::IrcClient() : impl_(std::make_unique<Impl>()) {}
 IrcClient::~IrcClient() { disconnect(); }
 
 std::expected<void, ConnectError> IrcClient::connect(ConnectConfig config) {
-    return impl_->connect(/*config=*/std::move(config));
+    return impl_->connect(std::move(config));
 }
 
 void IrcClient::disconnect() { impl_->disconnect(); }
