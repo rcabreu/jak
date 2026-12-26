@@ -1,5 +1,8 @@
+find_package(ftxui CONFIG REQUIRED)
+
 add_library(irc-tui STATIC
     src/version.cpp
+    src/view.cpp
 )
 
 target_include_directories(irc-tui PUBLIC
@@ -10,5 +13,7 @@ target_link_libraries(irc-tui
     PUBLIC
         irc-core
     PRIVATE
+        ftxui::dom
+        ftxui::screen
         jak_options
 )
