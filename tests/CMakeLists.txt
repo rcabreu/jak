@@ -22,9 +22,11 @@ add_executable(jak_tests
     hello_test.cpp
     parser_test.cpp
     fake_server_test.cpp
+    connect_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE
+    irc-app-lib
     irc-tui
     irc-core
     irc-proto
