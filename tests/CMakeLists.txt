@@ -23,6 +23,7 @@ add_executable(jak_tests
     parser_test.cpp
     fake_server_test.cpp
     connect_test.cpp
+    join_privmsg_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE
