@@ -2,8 +2,8 @@
 
 ## Current
 
-- **Last completed slice.** `008-tls-sasl` via PR #9, merged at `1d43804` on 2026-12-26.
-- **Next slice.** `009-config-themes` from `slices/BACKLOG.md`.
+- **Last completed slice.** `009-config-themes` via PR #10, merged at `fcbd3c1` on 2026-12-27.
+- **Next slice.** `010-ctcp-dcc` from `slices/BACKLOG.md`.
 
 ## Completed slices
 
@@ -18,3 +18,4 @@
 | `006-windows` | #7 | `b908186` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 39/39 tests and 130 `[windows]` assertions passed |
 | `007-nicklist-topic` | #8 | `1323bbb` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 44/44 tests and 123 `[nicklist]` assertions passed |
 | `008-tls-sasl` | #9 | `1d43804` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 49/49 tests and 71 `[tls-sasl]` assertions passed |
+| `009-config-themes` | #10 | `fcbd3c1` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 53/53 tests and 94 `[config-themes]` assertions passed |
