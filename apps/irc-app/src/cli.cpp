@@ -1,0 +1,392 @@
+#include <irc/app/cli.hpp>
+
+#include <array>
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <irc/core/command.hpp>
+#include <irc/tui/theme.hpp>
+
+namespace irc::app {
+namespace {
+
+using ParseStatus = std::expected<void, CliError>;
+
+constexpr std::uint16_t defaultPlainPort = 6667;
+constexpr std::uint16_t defaultTlsPort = 6697;
+constexpr std::uint64_t minPort = 1;
+constexpr std::uint64_t maxPort = 65535;
+constexpr std::uint64_t minScrollback = 1;
+constexpr std::uint64_t maxScrollback = 100000;
+
+struct BoolFlag {
+    std::string_view longName;
+    std::string_view shortName;
+    bool CliOptions::*member;
+};
+
+struct OptBoolFlag {
+    std::string_view name;
+    std::optional<bool> CliOptions::*member;
+    bool value;
+};
+
+struct StringFlag {
+    std::string_view longName;
+    std::string_view shortName;
+    std::optional<std::string> CliOptions::*member;
+};
+
+bool matchesFlag(std::string_view arg, std::string_view longName, std::string_view shortName) {
+    return arg == longName || (!shortName.empty() && arg == shortName);
+}
+
+std::expected<std::string_view, CliError> nextFlagValue(std::span<const std::string_view> args,
+                                                        std::size_t &index,
+                                                        std::string_view flagName) {
+    if (index + 1 >= args.size()) {
+        return std::unexpected(CliError{"Missing value for " + std::string(flagName)});
+    }
+    ++index;
+    return args[index];
+}
+
+std::expected<std::uint64_t, CliError> parseUintRange(std::string_view text, std::uint64_t minValue,
+                                                      std::uint64_t maxValue,
+                                                      std::string_view flagName) {
+    std::uint64_t value = 0;
+    const auto *end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, value);
+    if (result.ec != std::errc{} || result.ptr != end || value < minValue || value > maxValue) {
+        return std::unexpected(
+            CliError{"Invalid value for " + std::string(flagName) + ": " + std::string(text)});
+    }
+    return value;
+}
+
+bool applyBoolFlag(std::string_view arg, CliOptions &options) {
+    constexpr std::array<BoolFlag, 2> boolFlags{{
+        {"--help", "-h", &CliOptions::showHelp},
+        {"--version", "-v", &CliOptions::showVersion},
+    }};
+    for (const auto &flag : boolFlags) {
+        if (matchesFlag(arg, flag.longName, flag.shortName)) {
+            options.*(flag.member) = true;
+            return true;
+        }
+    }
+    constexpr std::array<OptBoolFlag, 2> optBoolFlags{{
+        {"--tls", &CliOptions::tlsEnabled, true},
+        {"--no-verify-tls", &CliOptions::tlsVerifyPeer, false},
+    }};
+    for (const auto &flag : optBoolFlags) {
+        if (arg == flag.name) {
+            options.*(flag.member) = flag.value;
+            return true;
+        }
+    }
+    return false;
+}
+
+const StringFlag *findStringFlag(std::string_view arg) {
+    static constexpr std::array<StringFlag, 10> stringFlags{{
+        {"--config", "-c", &CliOptions::configPath},
+        {"--host", "-s", &CliOptions::host},
+        {"--ca-cert-file", "", &CliOptions::caCertFile},
+        {"--server-name", "", &CliOptions::serverName},
+        {"--nick", "-n", &CliOptions::nick},
+        {"--user", "", &CliOptions::user},
+        {"--real-name", "", &CliOptions::realName},
+        {"--sasl-user", "", &CliOptions::saslUser},
+        {"--sasl-pass", "", &CliOptions::saslPass},
+        {"--theme", "", &CliOptions::themeName},
+    }};
+    for (const auto &flag : stringFlags) {
+        if (matchesFlag(arg, flag.longName, flag.shortName)) {
+            return &flag;
+        }
+    }
+    return nullptr;
+}
+
+ParseStatus applyStringFlag(const StringFlag &flag, std::span<const std::string_view> args,
+                            std::size_t &index, CliOptions &options) {
+    const auto value = nextFlagValue(args, index, args[index]);
+    if (!value.has_value()) {
+        return std::unexpected(value.error());
+    }
+    options.*(flag.member) = std::string(*value);
+    return {};
+}
+
+ParseStatus parsePortFlag(std::span<const std::string_view> args, std::size_t &index,
+                          CliOptions &options) {
+    const std::string_view flagName = args[index];
+    const auto value = nextFlagValue(args, index, flagName);
+    if (!value.has_value()) {
+        return std::unexpected(value.error());
+    }
+    const auto parsed = parseUintRange(*value, minPort, maxPort, flagName);
+    if (!parsed.has_value()) {
+        return std::unexpected(parsed.error());
+    }
+    options.port = static_cast<std::uint16_t>(*parsed);
+    return {};
+}
+
+ParseStatus parseScrollbackFlag(std::span<const std::string_view> args, std::size_t &index,
+                                CliOptions &options) {
+    const std::string_view flagName = args[index];
+    const auto value = nextFlagValue(args, index, flagName);
+    if (!value.has_value()) {
+        return std::unexpected(value.error());
+    }
+    const auto parsed = parseUintRange(*value, minScrollback, maxScrollback, flagName);
+    if (!parsed.has_value()) {
+        return std::unexpected(parsed.error());
+    }
+    options.scrollbackLimit = static_cast<std::size_t>(*parsed);
+    return {};
+}
+
+ParseStatus parseJoinFlag(std::span<const std::string_view> args, std::size_t &index,
+                          CliOptions &options) {
+    const auto value = nextFlagValue(args, index, args[index]);
+    if (!value.has_value()) {
+        return std::unexpected(value.error());
+    }
+    options.autoJoin.emplace_back(*value);
+    return {};
+}
+
+ParseStatus applySpecialFlag(std::span<const std::string_view> args, std::size_t &index,
+                             CliOptions &options) {
+    const std::string_view arg = args[index];
+    if (matchesFlag(arg, /*longName=*/"--port", /*shortName=*/"-p")) {
+        return parsePortFlag(args, index, options);
+    }
+    if (arg == "--scrollback") {
+        return parseScrollbackFlag(args, index, options);
+    }
+    if (matchesFlag(arg, /*longName=*/"--join", /*shortName=*/"-j")) {
+        return parseJoinFlag(args, index, options);
+    }
+    return std::unexpected(CliError{"Unknown argument: " + std::string(arg)});
+}
+
+ParseStatus parseSingleArg(std::span<const std::string_view> args, std::size_t &index,
+                           CliOptions &options) {
+    if (applyBoolFlag(args[index], options)) {
+        return {};
+    }
+    if (const auto *stringFlag = findStringFlag(args[index])) {
+        return applyStringFlag(*stringFlag, args, index, options);
+    }
+    return applySpecialFlag(args, index, options);
+}
+
+template <typename T> void applyOptional(const std::optional<T> &source, T &target) {
+    if (source.has_value()) {
+        target = *source;
+    }
+}
+
+void applySimpleOverrides(const CliOptions &options, AppConfig &config) {
+    applyOptional(options.host, config.connection.host);
+    applyOptional(options.port, config.connection.port);
+    applyOptional(options.tlsEnabled, config.connection.tls.enabled);
+    applyOptional(options.tlsVerifyPeer, config.connection.tls.verifyPeer);
+    applyOptional(options.caCertFile, config.connection.tls.caCertFile);
+    applyOptional(options.serverName, config.connection.tls.serverName);
+    applyOptional(options.nick, config.connection.identity.nick);
+    applyOptional(options.user, config.connection.identity.user);
+    applyOptional(options.realName, config.connection.identity.realName);
+    applyOptional(options.scrollbackLimit, config.scrollbackLimit);
+    config.autoJoin.insert(config.autoJoin.end(), options.autoJoin.begin(), options.autoJoin.end());
+}
+
+void applyDefaultPort(const CliOptions &options, AppConfig &config) {
+    if (options.port.has_value()) {
+        return;
+    }
+    if (!options.configPath.has_value() || options.tlsEnabled.value_or(false)) {
+        config.connection.port = config.connection.tls.enabled ? defaultTlsPort : defaultPlainPort;
+    }
+}
+
+void applyDefaultIdentityFields(irc::core::Identity &identity) {
+    if (identity.nick.empty()) {
+        return;
+    }
+    if (identity.user.empty()) {
+        identity.user = identity.nick;
+    }
+    if (identity.realName.empty()) {
+        identity.realName = identity.nick;
+    }
+}
+
+ParseStatus applySaslOverrides(const CliOptions &options, AppConfig &config) {
+    if (!options.saslUser.has_value() && !options.saslPass.has_value()) {
+        return {};
+    }
+    irc::core::SaslCredentials creds =
+        config.connection.sasl.value_or(irc::core::SaslCredentials{});
+    applyOptional(options.saslUser, creds.username);
+    applyOptional(options.saslPass, creds.password);
+    if (creds.username.empty() || creds.password.empty()) {
+        return std::unexpected(CliError{"Both --sasl-user and --sasl-pass are required for SASL"});
+    }
+    config.connection.sasl = std::move(creds);
+    return {};
+}
+
+ParseStatus applyThemeOverride(const CliOptions &options, AppConfig &config) {
+    if (!options.themeName.has_value()) {
+        return {};
+    }
+    const auto resolved = irc::tui::themeByName(*options.themeName);
+    if (!resolved.has_value()) {
+        return std::unexpected(CliError{"Unknown theme: " + *options.themeName});
+    }
+    config.theme = *resolved;
+    return {};
+}
+
+bool handleSubmitInput(IrcClient &client, std::string_view text) {
+    const auto parsed = irc::core::parseUserCommand(text);
+    const bool isQuit =
+        parsed.has_value() && std::holds_alternative<irc::core::QuitCommand>(*parsed);
+    (void)client.executeInput(text);
+    return isQuit;
+}
+
+bool dispatchScrollAction(IrcClient &client, const irc::tui::UiAction &action) {
+    switch (action.kind) {
+    case irc::tui::UiActionKind::ScrollUp:
+        client.scrollUp(action.amount);
+        return true;
+    case irc::tui::UiActionKind::ScrollDown:
+        client.scrollDown(action.amount);
+        return true;
+    case irc::tui::UiActionKind::ScrollToBottom:
+        client.scrollToBottom();
+        return true;
+    default:
+        return false;
+    }
+}
+
+void dispatchWindowAction(IrcClient &client, const irc::tui::UiAction &action) {
+    switch (action.kind) {
+    case irc::tui::UiActionKind::NextWindow:
+        (void)client.executeInput(/*input=*/"/window next");
+        return;
+    case irc::tui::UiActionKind::PrevWindow:
+        (void)client.executeInput(/*input=*/"/window prev");
+        return;
+    case irc::tui::UiActionKind::SelectWindow:
+        (void)client.executeInput("/window " + std::to_string(action.amount));
+        return;
+    default:
+        return;
+    }
+}
+
+}
+
+std::expected<CliOptions, CliError> parseCliArgs(std::span<const std::string_view> args) {
+    CliOptions options;
+    for (std::size_t index = 0; index < args.size(); ++index) {
+        if (auto status = parseSingleArg(args, index, options); !status.has_value()) {
+            return std::unexpected(status.error());
+        }
+    }
+    return options;
+}
+
+std::expected<AppConfig, CliError> resolveAppConfig(const CliOptions &options) {
+    AppConfig config;
+    if (options.configPath.has_value()) {
+        auto loaded = loadConfigFile(*options.configPath);
+        if (!loaded.has_value()) {
+            return std::unexpected(CliError{loaded.error().message});
+        }
+        config = std::move(*loaded);
+    }
+
+    applySimpleOverrides(options, config);
+    applyDefaultPort(options, config);
+    applyDefaultIdentityFields(config.connection.identity);
+
+    if (auto status = applySaslOverrides(options, config); !status.has_value()) {
+        return std::unexpected(status.error());
+    }
+    if (auto status = applyThemeOverride(options, config); !status.has_value()) {
+        return std::unexpected(status.error());
+    }
+
+    config.connection.scrollbackLimit = config.scrollbackLimit;
+    config.connection.theme = config.theme;
+    config.connection.autoJoin = config.autoJoin;
+    return config;
+}
+
+std::string cliUsageText() {
+    return "jak - BitchX-style console IRC client\n"
+           "\n"
+           "Usage: irc-app [options]\n"
+           "\n"
+           "Options:\n"
+           "  -c, --config <path>       Load TOML configuration file\n"
+           "  -s, --host <host>         IRC server hostname\n"
+           "  -p, --port <port>         IRC server port (1-65535)\n"
+           "      --tls                 Enable TLS (defaults port to 6697)\n"
+           "      --no-verify-tls       Disable TLS peer certificate verification\n"
+           "      --ca-cert-file <path> Custom CA certificate file for TLS\n"
+           "      --server-name <name>  TLS SNI / certificate verification hostname\n"
+           "  -n, --nick <nick>         IRC nickname\n"
+           "      --user <user>         IRC username\n"
+           "      --real-name <name>    IRC real name\n"
+           "      --sasl-user <user>    SASL PLAIN username\n"
+           "      --sasl-pass <pass>    SASL PLAIN password\n"
+           "  -j, --join <channel>      Auto-join channel on connect (repeatable)\n"
+           "      --theme <name>        UI theme (bitchx, matrix, amber)\n"
+           "      --scrollback <lines>  Scrollback buffer limit (1-100000)\n"
+           "  -h, --help                Show this help text\n"
+           "  -v, --version             Show version information\n"
+           "\n"
+           "Keybindings:\n"
+           "  PageUp / PageDown         Scroll active window up or down\n"
+           "  Ctrl+N / Ctrl+P           Switch to next or previous window\n"
+           "  Alt+1..9                  Select window by number\n"
+           "  Up / Down                 Navigate input history\n"
+           "  Tab                       Complete nickname in current channel\n"
+           "  Ctrl+C or /quit           Disconnect and exit\n";
+}
+
+bool dispatchUiAction(IrcClient &client, const irc::tui::UiAction &action) {
+    if (action.kind == irc::tui::UiActionKind::Quit) {
+        client.disconnect();
+        return true;
+    }
+    if (action.kind == irc::tui::UiActionKind::SubmitInput) {
+        return handleSubmitInput(client, action.text);
+    }
+    if (!dispatchScrollAction(client, action)) {
+        dispatchWindowAction(client, action);
+    }
+    return false;
+}
+
+}

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <functional>
 #include <future>
 #include <irc/proto/message.hpp>
 #include <map>
@@ -140,7 +141,10 @@ std::vector<std::string> formatChannelNicks(const std::vector<irc::core::Channel
 struct IrcClient::Impl {
     Impl() = default;
 
-    ~Impl() { disconnect(); }
+    ~Impl() {
+        setOnUpdate({});
+        disconnect();
+    }
 
     Impl(const Impl &) = delete;
     Impl &operator=(const Impl &) = delete;
@@ -163,7 +167,7 @@ struct IrcClient::Impl {
         }
 
         startSession(std::move(config.identity), std::move(config.sasl), config.tls.enabled,
-                     config.scrollbackLimit, std::move(config.theme));
+                     config.scrollbackLimit, std::move(config.theme), std::move(config.autoJoin));
         return {};
     }
 
@@ -220,6 +224,14 @@ struct IrcClient::Impl {
         theme_ = std::move(theme);
     }
 
+    void setOnUpdate(std::function<void()> callback) {
+        std::unique_lock lock(mutex_);
+        onUpdate_ = std::move(callback);
+        if (!onUpdate_) {
+            stateCv_.wait(lock, [this]() { return callbacksInFlight_ == 0; });
+        }
+    }
+
     [[nodiscard]] irc::core::ConnectionState state() const {
         std::lock_guard lock(mutex_);
         return state_;
@@ -238,7 +250,9 @@ struct IrcClient::Impl {
     [[nodiscard]] bool waitForState(irc::core::ConnectionState target,
                                     std::chrono::milliseconds timeout) const {
         std::unique_lock lock(mutex_);
-        return stateCv_.wait_for(lock, timeout, [this, target]() { return state_ == target; });
+        return stateCv_.wait_for(lock, timeout, [this, target]() {
+            return callbacksInFlight_ == 0 && state_ == target;
+        });
     }
 
     [[nodiscard]] std::vector<std::string> channels() const {
@@ -325,9 +339,10 @@ struct IrcClient::Impl {
         const std::string key = irc::core::toAsciiLower(channel);
         std::unique_lock lock(mutex_);
         return stateCv_.wait_for(lock, timeout, [this, &key]() {
-            return std::ranges::any_of(channels_, [&key](const std::string &joined) {
-                return irc::core::toAsciiLower(joined) == key;
-            });
+            return callbacksInFlight_ == 0 &&
+                   std::ranges::any_of(channels_, [&key](const std::string &joined) {
+                       return irc::core::toAsciiLower(joined) == key;
+                   });
         });
     }
 
@@ -336,7 +351,7 @@ struct IrcClient::Impl {
         const std::string key = irc::core::toAsciiLower(target);
         std::unique_lock lock(mutex_);
         return stateCv_.wait_for(lock, timeout, [this, &key]() {
-            return irc::core::toAsciiLower(activeWindow_.target) == key;
+            return callbacksInFlight_ == 0 && irc::core::toAsciiLower(activeWindow_.target) == key;
         });
     }
 
@@ -345,6 +360,9 @@ struct IrcClient::Impl {
         const std::string key = irc::core::toAsciiLower(target);
         std::unique_lock lock(mutex_);
         return stateCv_.wait_for(lock, timeout, [this, &key, count]() {
+            if (callbacksInFlight_ != 0) {
+                return false;
+            }
             const auto found = buffers_.find(key);
             const std::size_t current =
                 found == buffers_.end() ? 0 : found->second.entries().size();
@@ -445,7 +463,7 @@ struct IrcClient::Impl {
             worker_.join();
         }
 
-        publishSnapshot();
+        publishSnapshot(/*notifyCallback=*/false);
     }
 
     void resetTransportState() {
@@ -456,8 +474,11 @@ struct IrcClient::Impl {
         session_.reset();
         readBuffer_.clear();
         outboundQueue_.clear();
+        autoJoin_.clear();
+        autoJoinSent_ = false;
         writeInFlight_ = false;
         closing_ = false;
+        transportClosed_ = false;
         disconnectAfterFlush_ = false;
     }
 
@@ -507,8 +528,11 @@ struct IrcClient::Impl {
     }
 
     void startSession(irc::core::Identity identity, std::optional<irc::core::SaslCredentials> sasl,
-                      bool tlsEnabled, std::size_t scrollbackLimit, irc::tui::Theme theme) {
+                      bool tlsEnabled, std::size_t scrollbackLimit, irc::tui::Theme theme,
+                      std::vector<std::string> autoJoin) {
         session_.emplace(std::move(identity), std::move(sasl), scrollbackLimit);
+        autoJoin_ = std::move(autoJoin);
+        autoJoinSent_ = false;
         workGuard_.emplace(asio::make_work_guard(ioContext_));
 
         {
@@ -544,11 +568,31 @@ struct IrcClient::Impl {
         stateCv_.notify_all();
     }
 
-    void publishSnapshot() {
+    void invokeUpdateCallback(const std::function<void()> &callback) {
+        if (!callback) {
+            return;
+        }
+        struct Guard {
+            std::mutex &mutex;
+            std::condition_variable &cv;
+            std::size_t &inFlight;
+            ~Guard() {
+                {
+                    std::lock_guard lock(mutex);
+                    --inFlight;
+                }
+                cv.notify_all();
+            }
+        } guard{mutex_, stateCv_, callbacksInFlight_};
+        callback();
+    }
+
+    void publishSnapshot(bool notifyCallback = true) {
         if (!session_.has_value()) {
             publishState(irc::core::ConnectionState::Disconnected);
             return;
         }
+        std::function<void()> callback;
         {
             std::lock_guard lock(mutex_);
             state_ = session_->state();
@@ -560,7 +604,12 @@ struct IrcClient::Impl {
             windows_ = session_->windows();
             activeWindow_ = session_->activeWindow();
             buffers_ = session_->buffers();
+            if (notifyCallback && onUpdate_) {
+                callback = onUpdate_;
+                ++callbacksInFlight_;
+            }
         }
+        invokeUpdateCallback(callback);
         stateCv_.notify_all();
     }
 
@@ -612,7 +661,7 @@ struct IrcClient::Impl {
         if (!outboundQueue_.empty()) {
             outboundQueue_.pop_front();
         }
-        if (closing_) {
+        if (closing_ || transportClosed_) {
             return;
         }
         if (shouldCloseAfterWrite(error)) {
@@ -623,7 +672,7 @@ struct IrcClient::Impl {
     }
 
     void startRead() {
-        if (closing_ || !hasOpenTransport()) {
+        if (closing_ || transportClosed_ || !hasOpenTransport()) {
             return;
         }
         std::visit(
@@ -638,7 +687,7 @@ struct IrcClient::Impl {
     }
 
     void onReadComplete(const asio::error_code &error, std::size_t bytesTransferred) {
-        if (closing_) {
+        if (closing_ || transportClosed_) {
             return;
         }
         if (bytesTransferred > 0) {
@@ -668,6 +717,25 @@ struct IrcClient::Impl {
         }
     }
 
+    [[nodiscard]] bool shouldSendAutoJoin() const {
+        return !autoJoinSent_ && session_.has_value() &&
+               session_->state() == irc::core::ConnectionState::Registered;
+    }
+
+    [[nodiscard]] std::vector<irc::proto::Message> collectAutoJoinMessages() {
+        if (!shouldSendAutoJoin()) {
+            return {};
+        }
+        autoJoinSent_ = true;
+        std::vector<irc::proto::Message> joins;
+        for (const auto &channel : autoJoin_) {
+            if (auto message = session_->join(channel)) {
+                joins.push_back(std::move(*message));
+            }
+        }
+        return joins;
+    }
+
     void handleIncomingLine(std::string_view line) {
         if (!session_.has_value()) {
             return;
@@ -676,14 +744,21 @@ struct IrcClient::Impl {
         if (!parsed.has_value()) {
             return;
         }
-        const auto replies = session_->onMessage(*parsed);
+        auto replies = session_->onMessage(*parsed);
         publishSnapshot();
-        if (!disconnectAfterFlush_) {
-            enqueueMessages(replies);
+        if (disconnectAfterFlush_) {
+            return;
         }
+        const auto joins = collectAutoJoinMessages();
+        replies.insert(replies.end(), joins.begin(), joins.end());
+        enqueueMessages(replies);
     }
 
     void handleTransportClosed() {
+        if (transportClosed_) {
+            return;
+        }
+        transportClosed_ = true;
         disconnectAfterFlush_ = false;
         closeTransport();
         if (!writeInFlight_) {
@@ -692,7 +767,7 @@ struct IrcClient::Impl {
         if (session_.has_value()) {
             session_->onDisconnected();
         }
-        publishSnapshot();
+        publishSnapshot(/*notifyCallback=*/true);
     }
 
     void closeTransport() {
@@ -710,12 +785,13 @@ struct IrcClient::Impl {
 
     void shutdownOnIoThread() {
         closing_ = true;
+        transportClosed_ = true;
         disconnectAfterFlush_ = false;
         closeTransport();
         if (session_.has_value()) {
             session_->onDisconnected();
         }
-        publishSnapshot();
+        publishSnapshot(/*notifyCallback=*/false);
         workGuard_.reset();
     }
 
@@ -733,14 +809,19 @@ struct IrcClient::Impl {
     irc::core::WindowInfo activeWindow_ = defaultStatusWindow();
     std::map<std::string, irc::core::TextBuffer> buffers_;
     irc::tui::Theme theme_ = irc::tui::defaultBitchxTheme();
+    std::function<void()> onUpdate_;
+    std::size_t callbacksInFlight_ = 0;
     bool stopped_ = true;
 
     std::optional<irc::core::Session> session_;
+    std::vector<std::string> autoJoin_;
+    bool autoJoinSent_ = false;
     std::array<char, readChunkSize> readChunk_{};
     std::string readBuffer_;
     std::deque<std::string> outboundQueue_;
     bool writeInFlight_ = false;
     bool closing_ = false;
+    bool transportClosed_ = false;
     bool disconnectAfterFlush_ = false;
 
     asio::io_context ioContext_;
@@ -752,7 +833,7 @@ struct IrcClient::Impl {
 
 IrcClient::IrcClient() : impl_(std::make_unique<Impl>()) {}
 
-IrcClient::~IrcClient() { disconnect(); }
+IrcClient::~IrcClient() = default;
 
 std::expected<void, ConnectError> IrcClient::connect(ConnectConfig config) {
     return impl_->connect(std::move(config));
@@ -780,6 +861,10 @@ void IrcClient::scrollDown(std::size_t lines) { impl_->scrollDown(lines); }
 void IrcClient::scrollToBottom() { impl_->scrollToBottom(); }
 
 void IrcClient::setTheme(irc::tui::Theme theme) { impl_->setTheme(std::move(theme)); }
+
+void IrcClient::setOnUpdate(std::function<void()> callback) {
+    impl_->setOnUpdate(std::move(callback));
+}
 
 irc::core::ConnectionState IrcClient::state() const { return impl_->state(); }
 

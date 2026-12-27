@@ -3,6 +3,7 @@ find_package(OpenSSL REQUIRED)
 find_package(tomlplusplus CONFIG REQUIRED)
 
 add_library(irc-app-lib STATIC
+    src/cli.cpp
     src/client.cpp
     src/config.cpp
 )

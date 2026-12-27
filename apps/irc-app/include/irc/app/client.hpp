@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <irc/core/buffer.hpp>
 #include <irc/core/channel.hpp>
 #include <irc/core/command.hpp>
@@ -36,6 +37,7 @@ struct ConnectConfig {
     std::optional<irc::core::SaslCredentials> sasl = std::nullopt;
     std::size_t scrollbackLimit = irc::core::TextBuffer::defaultMaxEntries;
     irc::tui::Theme theme = irc::tui::defaultBitchxTheme();
+    std::vector<std::string> autoJoin{};
 };
 
 enum class ConnectError {
@@ -66,6 +68,7 @@ class IrcClient {
     void scrollDown(std::size_t lines);
     void scrollToBottom();
     void setTheme(irc::tui::Theme theme);
+    void setOnUpdate(std::function<void()> callback);
 
     [[nodiscard]] irc::core::ConnectionState state() const;
     [[nodiscard]] irc::core::SaslState saslState() const;
