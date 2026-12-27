@@ -33,6 +33,7 @@ add_executable(jak_tests
     tls_sasl_test.cpp
     config_themes_test.cpp
     ctcp_test.cpp
+    interactive_app_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE

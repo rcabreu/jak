@@ -13,6 +13,8 @@
 8. 008-tls-sasl: TLS (OpenSSL via Asio) + SASL PLAIN.
 9. 009-config-themes: TOML config (toml++), BitchX colors/theme, scrollback.
 10. 010-ctcp-dcc: CTCP VERSION/ACTION; DCC stays out until decided.
+11. 011-interactive-app: interactive FTXUI terminal UI, key bindings, CLI flags,
+    auto-join on 001, and runnable irc-app entrypoint.
 
 Each slice gets its own file before work starts: goal, observable
 acceptance criteria, the tests that prove it, files it may touch,
