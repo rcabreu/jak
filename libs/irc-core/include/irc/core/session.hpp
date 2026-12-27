@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <expected>
 #include <irc/core/buffer.hpp>
 #include <irc/proto/message.hpp>
@@ -21,8 +22,22 @@ enum class ConnectionState {
 enum class CommandError {
     NotRegistered,
     InvalidChannel,
+    NotInChannel,
     InvalidTarget,
     InvalidText,
+};
+
+enum class ActionError {
+    EmptyInput,
+    UnknownCommand,
+    MissingArgument,
+    NotRegistered,
+    InvalidChannel,
+    NotInChannel,
+    InvalidTarget,
+    InvalidText,
+    WindowNotFound,
+    CannotSendToStatus,
 };
 
 struct Identity {
@@ -30,6 +45,19 @@ struct Identity {
     std::string user;
     std::string realName;
     bool operator==(const Identity &) const = default;
+};
+
+struct WindowInfo {
+    std::size_t number = 1;
+    std::string target;
+    bool hasActivity = false;
+    bool operator==(const WindowInfo &) const = default;
+};
+
+struct ActionResult {
+    std::vector<irc::proto::Message> outbound;
+    bool quitRequested = false;
+    bool operator==(const ActionResult &) const = default;
 };
 
 [[nodiscard]] std::string toAsciiLower(std::string_view value);
@@ -45,6 +73,8 @@ class Session {
     [[nodiscard]] std::vector<std::string> channels() const;
     [[nodiscard]] const TextBuffer *buffer(std::string_view target) const;
     [[nodiscard]] const std::map<std::string, TextBuffer> &buffers() const;
+    [[nodiscard]] std::vector<WindowInfo> windows() const;
+    [[nodiscard]] WindowInfo activeWindow() const;
 
     [[nodiscard]] std::vector<irc::proto::Message> onConnected();
     [[nodiscard]] std::vector<irc::proto::Message> onMessage(const irc::proto::Message &message);
@@ -53,24 +83,56 @@ class Session {
     [[nodiscard]] std::expected<irc::proto::Message, CommandError>
     join(std::string_view channel) const;
     [[nodiscard]] std::expected<irc::proto::Message, CommandError>
+    part(std::string_view channel, std::optional<std::string_view> reason = std::nullopt) const;
+    [[nodiscard]] std::expected<irc::proto::Message, CommandError>
+    quit(std::optional<std::string_view> reason = std::nullopt) const;
+    [[nodiscard]] std::expected<irc::proto::Message, CommandError>
     sendPrivmsg(std::string_view target, std::string_view text);
+    [[nodiscard]] std::expected<void, ActionError> selectWindow(std::string_view selector);
+    [[nodiscard]] std::expected<ActionResult, ActionError> executeInput(std::string_view input);
 
   private:
+    struct WindowSlot {
+        std::string target;
+        bool hasActivity = false;
+    };
+
+    void resetWindows();
     void handleSessionEvent(const irc::proto::Message &message);
     void handleWelcome(const irc::proto::Message &message);
     void applyWelcomeParams(const std::vector<std::string> &params);
     void handleJoin(const irc::proto::Message &message);
+    void handlePart(const irc::proto::Message &message);
     void handlePrivmsg(const irc::proto::Message &message);
+    void updatePrivmsgWindow(std::string_view wireTarget, std::string_view bufferTarget);
     void recordJoinedChannel(const std::string &channel);
+    void removeJoinedChannel(std::string_view channel);
+    [[nodiscard]] std::optional<std::size_t> findWindowIndex(std::string_view target) const;
+    [[nodiscard]] std::optional<std::size_t> resolveWindowIndex(std::string_view selector) const;
+    std::size_t ensureWindow(std::string_view target);
+    void activateWindow(std::size_t index);
+    void markActivityIfInactive(std::size_t index);
+    void removeWindow(std::string_view target);
     void appendToBuffer(std::string_view target, BufferEntry entry);
     [[nodiscard]] std::string_view
     resolvePrivmsgTarget(std::string_view target,
                          const std::optional<irc::proto::Prefix> &prefix) const;
+    [[nodiscard]] std::expected<ActionResult, ActionError> executeSay(std::string_view text);
+    [[nodiscard]] std::expected<ActionResult, ActionError> executeJoin(std::string_view channel);
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executePart(std::optional<std::string_view> channel, std::optional<std::string_view> reason);
+    [[nodiscard]] std::expected<ActionResult, ActionError> executeMsg(std::string_view target,
+                                                                      std::string_view text);
+    [[nodiscard]] std::expected<ActionResult, ActionError> executeWindow(std::string_view selector);
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeQuit(std::optional<std::string_view> reason);
 
     Identity identity_;
     ConnectionState state_ = ConnectionState::Disconnected;
     std::string serverName_;
     std::vector<std::string> joinedChannels_;
+    std::vector<WindowSlot> windows_;
+    std::size_t activeWindowIndex_ = 0;
     std::map<std::string, TextBuffer> buffers_;
 };
 
