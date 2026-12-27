@@ -369,6 +369,7 @@ std::expected<AppConfig, ConfigDiagnostic> parseConfigToml(std::string_view toml
     }
     config.connection.scrollbackLimit = config.scrollbackLimit;
     config.connection.theme = config.theme;
+    config.connection.autoJoin = config.autoJoin;
     return config;
 }
 

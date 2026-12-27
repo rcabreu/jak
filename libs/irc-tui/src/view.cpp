@@ -332,6 +332,17 @@ bool isEmptyViewport(ViewportSize viewport) { return viewport.width <= 0 || view
 
 }
 
+namespace detail {
+
+ftxui::Element buildViewElement(const ViewState &state, ViewportSize viewport) {
+    if (isEmptyViewport(viewport)) {
+        return ftxui::text("");
+    }
+    return buildDocument(state, viewport);
+}
+
+}
+
 std::string renderToString(const ViewState &state, ViewportSize viewport) {
     if (isEmptyViewport(viewport)) {
         return {};
