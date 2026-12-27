@@ -31,6 +31,7 @@ add_executable(jak_tests
     windows_test.cpp
     nicklist_topic_test.cpp
     tls_sasl_test.cpp
+    config_themes_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE
