@@ -294,6 +294,50 @@ bool areValidModeArgs(const std::vector<std::string> &args) {
     return std::ranges::all_of(args, [](const std::string &arg) { return isValidTarget(arg); });
 }
 
+bool isServerNoticeTarget(std::string_view target,
+                          const std::optional<irc::proto::Prefix> &prefix) {
+    if (equalsAsciiIgnoreCase(target, /*rhs=*/"AUTH") || target == "*") {
+        return true;
+    }
+    return !prefix.has_value() || !prefix->user.has_value();
+}
+
+std::string formatUserNoticeText(std::string_view sender, std::string_view text) {
+    if (sender.empty()) {
+        return std::string(text);
+    }
+    return "-" + std::string(sender) + "- " + std::string(text);
+}
+
+std::string formatDisconnectText(std::string_view reason) {
+    if (reason.empty()) {
+        return "Disconnected from server";
+    }
+    return "Disconnected from server (" + std::string(reason) + ")";
+}
+
+bool isThreeDigitNumeric(std::string_view command) {
+    return command.size() == 3 && isAllAsciiDigits(command);
+}
+
+bool isErrorNumeric(std::string_view command) {
+    return !command.empty() && (command[0] == '4' || command[0] == '5');
+}
+
+std::string joinNumericParams(const std::vector<std::string> &params) {
+    std::string joined;
+    for (std::size_t index = 1; index < params.size(); ++index) {
+        if (params[index].empty()) {
+            continue;
+        }
+        if (!joined.empty()) {
+            joined.push_back(' ');
+        }
+        joined += params[index];
+    }
+    return joined;
+}
+
 }
 
 std::string toAsciiLower(std::string_view value) {
@@ -413,10 +457,22 @@ std::vector<irc::proto::Message> Session::onMessage(const irc::proto::Message &m
     return {};
 }
 
-void Session::onDisconnected() {
+void Session::onDisconnected(std::string_view reason) {
+    if (state_ == ConnectionState::Disconnected) {
+        return;
+    }
     state_ = ConnectionState::Disconnected;
     joinedChannels_.clear();
     channels_.clear();
+    appendToBuffer(statusTarget, BufferEntry{EntryKind::System, "", formatDisconnectText(reason)});
+}
+
+void Session::appendLocalNotice(std::string_view text) {
+    if (text.empty()) {
+        return;
+    }
+    appendToBuffer(windows_[activeWindowIndex_].target,
+                   BufferEntry{EntryKind::System, "", std::string(text)});
 }
 
 std::expected<irc::proto::Message, CommandError> Session::join(std::string_view channel) const {
@@ -733,11 +789,12 @@ void Session::handleSessionEvent(const irc::proto::Message &message) {
         std::string_view command;
         Handler handler;
     };
-    constexpr std::array<HandlerEntry, 14> handlers{{
+    constexpr std::array<HandlerEntry, 15> handlers{{
         {"001", &Session::handleWelcome},
         {"JOIN", &Session::handleJoin},
         {"PART", &Session::handlePart},
         {"NOTICE", &Session::handleNotice},
+        {"ERROR", &Session::handleError},
         {"353", &Session::handleNamReply},
         {"366", &Session::handleEndOfNames},
         {"332", &Session::handleRplTopic},
@@ -754,6 +811,9 @@ void Session::handleSessionEvent(const irc::proto::Message &message) {
             (this->*entry.handler)(message);
             return;
         }
+    }
+    if (isThreeDigitNumeric(message.command)) {
+        handleNumericFallback(message);
     }
 }
 
@@ -864,6 +924,13 @@ std::vector<irc::proto::Message> Session::makeCtcpReply(const irc::proto::CtcpMe
     return {};
 }
 
+void Session::handleChannelNotice(std::string_view target, std::string sender, std::string text) {
+    appendToBuffer(target, BufferEntry{EntryKind::System, std::move(sender), std::move(text)});
+    if (const auto index = findWindowIndex(target)) {
+        markActivityIfInactive(*index);
+    }
+}
+
 void Session::handleNotice(const irc::proto::Message &message) {
     if (message.params.size() < 2) {
         return;
@@ -876,8 +943,39 @@ void Session::handleNotice(const irc::proto::Message &message) {
                        BufferEntry{EntryKind::System, sender, formatCtcpReplyText(*ctcp, sender)});
         return;
     }
-    const std::string_view bufferTarget = resolvePrivmsgTarget(target, message.prefix);
-    appendToBuffer(bufferTarget, BufferEntry{EntryKind::System, sender, text});
+    if (isChannelName(target)) {
+        handleChannelNotice(target, sender, text);
+        return;
+    }
+    const std::string formatted =
+        isServerNoticeTarget(target, message.prefix) ? text : formatUserNoticeText(sender, text);
+    appendStatusNotice(sender, formatted);
+}
+
+void Session::handleError(const irc::proto::Message &message) {
+    const auto reason = optionalNonEmptyParam(message.params, /*index=*/0);
+    const std::string text =
+        reason.has_value() ? "ERROR: " + std::string(*reason) : "ERROR: Server closed connection";
+    appendStatusNotice(serverName_, text);
+}
+
+void Session::handleNumericFallback(const irc::proto::Message &message) {
+    const std::string joined = joinNumericParams(message.params);
+    if (joined.empty()) {
+        return;
+    }
+    const std::string sender(senderView(message.prefix));
+    if (isErrorNumeric(message.command)) {
+        appendStatusNotice(sender, "[" + message.command + "] " + joined);
+        return;
+    }
+    appendToBuffer(statusTarget, BufferEntry{EntryKind::System, sender, joined});
+}
+
+void Session::appendStatusNotice(std::string sender, std::string text) {
+    appendToBuffer(statusTarget,
+                   BufferEntry{EntryKind::System, std::move(sender), std::move(text)});
+    markActivityIfInactive(/*index=*/0);
 }
 
 void Session::handleNamReply(const irc::proto::Message &message) {

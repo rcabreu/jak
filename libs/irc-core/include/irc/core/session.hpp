@@ -92,7 +92,8 @@ class Session {
 
     [[nodiscard]] std::vector<irc::proto::Message> onConnected();
     [[nodiscard]] std::vector<irc::proto::Message> onMessage(const irc::proto::Message &message);
-    void onDisconnected();
+    void onDisconnected(std::string_view reason = "");
+    void appendLocalNotice(std::string_view text);
 
     [[nodiscard]] std::expected<irc::proto::Message, CommandError>
     join(std::string_view channel) const;
@@ -158,7 +159,11 @@ class Session {
                       std::string_view bufferTarget, const std::string &sender);
     [[nodiscard]] std::vector<irc::proto::Message>
     makeCtcpReply(const irc::proto::CtcpMessage &ctcp, const std::string &sender) const;
+    void handleChannelNotice(std::string_view target, std::string sender, std::string text);
     void handleNotice(const irc::proto::Message &message);
+    void handleError(const irc::proto::Message &message);
+    void handleNumericFallback(const irc::proto::Message &message);
+    void appendStatusNotice(std::string sender, std::string text);
     void handleNamReply(const irc::proto::Message &message);
     void handleEndOfNames(const irc::proto::Message &message);
     void handleRplTopic(const irc::proto::Message &message);

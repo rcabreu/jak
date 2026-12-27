@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <irc/core/command.hpp>
+#include <irc/core/session.hpp>
 #include <irc/tui/theme.hpp>
 
 namespace irc::app {
@@ -263,11 +264,34 @@ ParseStatus applyThemeOverride(const CliOptions &options, AppConfig &config) {
     return {};
 }
 
+std::string_view actionErrorMessage(irc::core::ActionError error) {
+    constexpr std::array<std::pair<irc::core::ActionError, std::string_view>, 9> messages{{
+        {irc::core::ActionError::UnknownCommand, "Unknown command"},
+        {irc::core::ActionError::MissingArgument, "Missing command argument"},
+        {irc::core::ActionError::NotRegistered, "Not connected to server"},
+        {irc::core::ActionError::InvalidChannel, "Invalid channel name"},
+        {irc::core::ActionError::NotInChannel, "Not in that channel"},
+        {irc::core::ActionError::InvalidTarget, "Invalid target"},
+        {irc::core::ActionError::InvalidText, "Invalid message text"},
+        {irc::core::ActionError::WindowNotFound, "Window not found"},
+        {irc::core::ActionError::CannotSendToStatus, "Cannot send messages to status window"},
+    }};
+    for (const auto &[code, text] : messages) {
+        if (code == error) {
+            return text;
+        }
+    }
+    return "Command failed";
+}
+
 bool handleSubmitInput(IrcClient &client, std::string_view text) {
     const auto parsed = irc::core::parseUserCommand(text);
     const bool isQuit =
         parsed.has_value() && std::holds_alternative<irc::core::QuitCommand>(*parsed);
-    (void)client.executeInput(text);
+    const auto status = client.executeInput(text);
+    if (!status.has_value() && status.error() != irc::core::ActionError::EmptyInput) {
+        client.appendLocalNotice(actionErrorMessage(status.error()));
+    }
     return isQuit;
 }
 
