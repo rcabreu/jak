@@ -2,8 +2,8 @@
 
 ## Current
 
-- **Last completed slice.** `011-interactive-app` via PR #12, merged at `877ed87` on 2026-12-27.
-- **Next slice.** All backlog slices (`000` through `011`) complete; client binary `irc-app` is runnable interactively.
+- **Last completed slice.** `012-status-diagnostics` via PR #13, merged at `11d9e8a` on 2026-12-27.
+- **Next slice.** All backlog slices (`000` through `012`) complete; client binary `irc-app` is runnable interactively with full status diagnostics.
 
 ## Completed slices
 
@@ -21,3 +21,4 @@
 | `009-config-themes` | #10 | `fcbd3c1` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 53/53 tests and 94 `[config-themes]` assertions passed |
 | `010-ctcp-dcc` | #11 | `9f606e7` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 58/58 tests and 70 `[ctcp]` assertions passed |
 | `011-interactive-app` | #12 | `877ed87` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 61/61 tests and 105 `[interactive]` assertions passed |
+| `012-status-diagnostics` | #13 | `11d9e8a` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 63/63 tests and 21 `[diagnostics]` assertions passed |
