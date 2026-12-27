@@ -147,8 +147,38 @@ ParseResult parseNamesCommand(std::string_view args) {
     return NamesCommand{std::string(channel)};
 }
 
+std::string toAsciiUpper(std::string_view value) {
+    std::string result;
+    result.reserve(value.size());
+    for (const char character : value) {
+        if (character >= 'a' && character <= 'z') {
+            result.push_back(static_cast<char>(character - 'a' + 'A'));
+        } else {
+            result.push_back(character);
+        }
+    }
+    return result;
+}
+
+ParseResult parseActionCommand(std::string_view args) {
+    const std::string_view text = trimLeadingSpaces(args);
+    if (text.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return ActionCommand{std::string(text)};
+}
+
+ParseResult parseCtcpCommand(std::string_view args) {
+    const auto [target, afterTarget] = splitFirstToken(args);
+    const auto [command, params] = splitFirstToken(afterTarget);
+    if (target.empty() || command.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return CtcpCommand{std::string(target), toAsciiUpper(command), std::string(params)};
+}
+
 ParseResult parseSlashCommand(std::string_view input) {
-    constexpr std::array<CommandEntry, 10> commands{{
+    constexpr std::array<CommandEntry, 12> commands{{
         {"join", parseJoinCommand},
         {"part", parsePartCommand},
         {"msg", parseMsgCommand},
@@ -159,6 +189,8 @@ ParseResult parseSlashCommand(std::string_view input) {
         {"mode", parseModeCommand},
         {"nick", parseNickCommand},
         {"names", parseNamesCommand},
+        {"me", parseActionCommand},
+        {"ctcp", parseCtcpCommand},
     }};
     const std::string_view body = input.substr(1);
     const std::size_t spacePos = body.find(' ');

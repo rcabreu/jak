@@ -10,6 +10,7 @@ enum class EntryKind {
     System,
     Join,
     Message,
+    Action,
 };
 
 struct BufferEntry {

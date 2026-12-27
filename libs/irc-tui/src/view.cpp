@@ -98,6 +98,15 @@ ftxui::Element renderEntryRow(const BufferEntry &entry, const Theme &theme) {
             ftxui::text(entry.text) | ftxui::color(text),
             ftxui::filler(),
         }));
+    case EntryKind::Action:
+        return singleLine(ftxui::hbox({
+            ftxui::text("*") | ftxui::bold | ftxui::color(accent),
+            ftxui::text(" "),
+            ftxui::text(entry.sender) | ftxui::bold | ftxui::color(sender),
+            ftxui::text(" "),
+            ftxui::text(entry.text) | ftxui::color(text),
+            ftxui::filler(),
+        }));
     case EntryKind::Join:
         return singleLine(ftxui::hbox({
             ftxui::text("***") | ftxui::color(accent),

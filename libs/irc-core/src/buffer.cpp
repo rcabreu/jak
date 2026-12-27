@@ -11,6 +11,8 @@ std::string formatEntry(const BufferEntry &entry) {
     switch (entry.kind) {
     case EntryKind::Message:
         return "<" + entry.sender + "> " + entry.text;
+    case EntryKind::Action:
+        return "* " + entry.sender + " " + entry.text;
     case EntryKind::Join:
         return "*** " + entry.sender + " has joined " + entry.text;
     case EntryKind::System:

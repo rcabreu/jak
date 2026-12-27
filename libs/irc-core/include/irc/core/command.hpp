@@ -63,8 +63,21 @@ struct NamesCommand {
     bool operator==(const NamesCommand &) const = default;
 };
 
-using UserCommand = std::variant<SayCommand, JoinCommand, PartCommand, MsgCommand, WindowCommand,
-                                 QuitCommand, TopicCommand, ModeCommand, NickCommand, NamesCommand>;
+struct ActionCommand {
+    std::string text;
+    bool operator==(const ActionCommand &) const = default;
+};
+
+struct CtcpCommand {
+    std::string target;
+    std::string command;
+    std::string params;
+    bool operator==(const CtcpCommand &) const = default;
+};
+
+using UserCommand =
+    std::variant<SayCommand, JoinCommand, PartCommand, MsgCommand, WindowCommand, QuitCommand,
+                 TopicCommand, ModeCommand, NickCommand, NamesCommand, ActionCommand, CtcpCommand>;
 
 enum class InputError {
     EmptyInput,
