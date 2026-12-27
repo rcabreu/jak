@@ -79,6 +79,33 @@ bool isValidOptionalReason(std::optional<std::string_view> reason) {
     return !reason.has_value() || isValidText(*reason);
 }
 
+bool isAsciiAlnum(char character) {
+    return (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') ||
+           (character >= '0' && character <= '9');
+}
+
+bool isValidCtcpCommand(std::string_view command) {
+    return !command.empty() && std::ranges::all_of(command, isAsciiAlnum);
+}
+
+bool hasCtcpDelimiter(std::string_view value) {
+    return value.find(irc::proto::ctcpDelimiter) != std::string_view::npos;
+}
+
+bool isValidCtcpText(std::string_view text) { return isValidText(text) && !hasCtcpDelimiter(text); }
+
+bool isValidCtcpParams(std::string_view params) {
+    return params.empty() || isValidCtcpText(params);
+}
+
+std::string formatCtcpReplyText(const irc::proto::CtcpMessage &ctcp, std::string_view sender) {
+    std::string text = "CTCP " + ctcp.command + " reply from " + std::string(sender);
+    if (!ctcp.params.empty()) {
+        text += ": " + ctcp.params;
+    }
+    return text;
+}
+
 bool isActiveState(ConnectionState state) {
     return state == ConnectionState::Registering || state == ConnectionState::Registered;
 }
@@ -284,6 +311,10 @@ Session::Session(Identity identity, std::optional<SaslCredentials> sasl,
     resetWindows();
 }
 
+void Session::setClientVersion(std::string version) { clientVersion_ = std::move(version); }
+
+const std::string &Session::clientVersion() const { return clientVersion_; }
+
 ConnectionState Session::state() const { return state_; }
 
 SaslState Session::saslState() const { return saslState_; }
@@ -375,6 +406,9 @@ std::vector<irc::proto::Message> Session::onMessage(const irc::proto::Message &m
     if (auto saslReplies = handleSaslEvent(message)) {
         return std::move(*saslReplies);
     }
+    if (message.command == "PRIVMSG") {
+        return handlePrivmsg(message);
+    }
     handleSessionEvent(message);
     return {};
 }
@@ -443,6 +477,49 @@ std::expected<irc::proto::Message, CommandError> Session::sendPrivmsg(std::strin
         {}, std::nullopt, "PRIVMSG", {std::string(target), std::string(text)}};
 }
 
+std::expected<irc::proto::Message, CommandError> Session::sendAction(std::string_view target,
+                                                                     std::string_view text) {
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(CommandError::NotRegistered);
+    }
+    if (!isValidTarget(target)) {
+        return std::unexpected(CommandError::InvalidTarget);
+    }
+    if (!isValidCtcpText(text)) {
+        return std::unexpected(CommandError::InvalidText);
+    }
+    appendToBuffer(target, BufferEntry{EntryKind::Action, identity_.nick, std::string(text)});
+    return irc::proto::Message{
+        {},
+        std::nullopt,
+        "PRIVMSG",
+        {std::string(target), irc::proto::formatCtcp(/*command=*/"ACTION", text)},
+    };
+}
+
+std::expected<irc::proto::Message, CommandError> Session::sendCtcp(std::string_view target,
+                                                                   std::string_view command,
+                                                                   std::string_view params) const {
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(CommandError::NotRegistered);
+    }
+    if (!isValidTarget(target)) {
+        return std::unexpected(CommandError::InvalidTarget);
+    }
+    if (!isValidCtcpCommand(command)) {
+        return std::unexpected(CommandError::InvalidText);
+    }
+    if (!isValidCtcpParams(params)) {
+        return std::unexpected(CommandError::InvalidText);
+    }
+    return irc::proto::Message{
+        {},
+        std::nullopt,
+        "PRIVMSG",
+        {std::string(target), irc::proto::formatCtcp(command, params)},
+    };
+}
+
 std::expected<void, ActionError> Session::selectWindow(std::string_view selector) {
     const auto index = resolveWindowIndex(selector);
     if (!index.has_value()) {
@@ -492,6 +569,10 @@ std::expected<ActionResult, ActionError> Session::executeInput(std::string_view 
             },
             [this](const NickCommand &cmd) { return executeNick(cmd.nick); },
             [this](const NamesCommand &cmd) { return executeNames(asOptionalView(cmd.channel)); },
+            [this](const ActionCommand &cmd) { return executeAction(cmd.text); },
+            [this](const CtcpCommand &cmd) {
+                return executeCtcp(cmd.target, cmd.command, cmd.params);
+            },
         },
         *parsed);
 }
@@ -656,7 +737,7 @@ void Session::handleSessionEvent(const irc::proto::Message &message) {
         {"001", &Session::handleWelcome},
         {"JOIN", &Session::handleJoin},
         {"PART", &Session::handlePart},
-        {"PRIVMSG", &Session::handlePrivmsg},
+        {"NOTICE", &Session::handleNotice},
         {"353", &Session::handleNamReply},
         {"366", &Session::handleEndOfNames},
         {"332", &Session::handleRplTopic},
@@ -729,16 +810,74 @@ void Session::handlePart(const irc::proto::Message &message) {
     }
 }
 
-void Session::handlePrivmsg(const irc::proto::Message &message) {
+std::vector<irc::proto::Message> Session::handlePrivmsg(const irc::proto::Message &message) {
+    if (message.params.size() < 2) {
+        return {};
+    }
+    const std::string &target = message.params[0];
+    const std::string &text = message.params[1];
+    const std::string sender(senderView(message.prefix));
+    const std::string_view bufferTarget = resolvePrivmsgTarget(target, message.prefix);
+    if (const auto ctcp = irc::proto::parseCtcp(text)) {
+        return handlePrivmsgCtcp(*ctcp, target, bufferTarget, sender);
+    }
+    appendToBuffer(bufferTarget, BufferEntry{EntryKind::Message, sender, text});
+    updatePrivmsgWindow(target, bufferTarget);
+    return {};
+}
+
+std::vector<irc::proto::Message> Session::handlePrivmsgCtcp(const irc::proto::CtcpMessage &ctcp,
+                                                            std::string_view wireTarget,
+                                                            std::string_view bufferTarget,
+                                                            const std::string &sender) {
+    if (ctcp.command == "ACTION") {
+        appendToBuffer(bufferTarget, BufferEntry{EntryKind::Action, sender, ctcp.params});
+        updatePrivmsgWindow(wireTarget, bufferTarget);
+        return {};
+    }
+    appendToBuffer(statusTarget, BufferEntry{EntryKind::System, sender,
+                                             "CTCP " + ctcp.command + " from " + sender});
+    return makeCtcpReply(ctcp, sender);
+}
+
+std::vector<irc::proto::Message> Session::makeCtcpReply(const irc::proto::CtcpMessage &ctcp,
+                                                        const std::string &sender) const {
+    if (sender.empty()) {
+        return {};
+    }
+    if (ctcp.command == "VERSION") {
+        return {irc::proto::Message{
+            {},
+            std::nullopt,
+            "NOTICE",
+            {sender, irc::proto::formatCtcp(/*command=*/"VERSION", clientVersion_)},
+        }};
+    }
+    if (ctcp.command == "PING") {
+        return {irc::proto::Message{
+            {},
+            std::nullopt,
+            "NOTICE",
+            {sender, irc::proto::formatCtcp(/*command=*/"PING", ctcp.params)},
+        }};
+    }
+    return {};
+}
+
+void Session::handleNotice(const irc::proto::Message &message) {
     if (message.params.size() < 2) {
         return;
     }
     const std::string &target = message.params[0];
     const std::string &text = message.params[1];
     const std::string sender(senderView(message.prefix));
+    if (const auto ctcp = irc::proto::parseCtcp(text)) {
+        appendToBuffer(statusTarget,
+                       BufferEntry{EntryKind::System, sender, formatCtcpReplyText(*ctcp, sender)});
+        return;
+    }
     const std::string_view bufferTarget = resolvePrivmsgTarget(target, message.prefix);
-    appendToBuffer(bufferTarget, BufferEntry{EntryKind::Message, sender, text});
-    updatePrivmsgWindow(target, bufferTarget);
+    appendToBuffer(bufferTarget, BufferEntry{EntryKind::System, sender, text});
 }
 
 void Session::handleNamReply(const irc::proto::Message &message) {
@@ -1106,6 +1245,30 @@ Session::executeNames(std::optional<std::string_view> channel) {
     }
     return ActionResult{
         {irc::proto::Message{{}, std::nullopt, "NAMES", {std::string(resolvedChannel)}}}, false};
+}
+
+std::expected<ActionResult, ActionError> Session::executeAction(std::string_view text) {
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(ActionError::NotRegistered);
+    }
+    if (activeWindowIndex_ == 0) {
+        return std::unexpected(ActionError::CannotSendToStatus);
+    }
+    const auto message = sendAction(windows_[activeWindowIndex_].target, text);
+    if (!message.has_value()) {
+        return std::unexpected(mapCommandError(message.error()));
+    }
+    return ActionResult{{*message}, false};
+}
+
+std::expected<ActionResult, ActionError> Session::executeCtcp(std::string_view target,
+                                                              std::string_view command,
+                                                              std::string_view params) const {
+    const auto message = sendCtcp(target, command, params);
+    if (!message.has_value()) {
+        return std::unexpected(mapCommandError(message.error()));
+    }
+    return ActionResult{{*message}, false};
 }
 
 }

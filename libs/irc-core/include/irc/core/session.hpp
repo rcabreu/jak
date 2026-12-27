@@ -5,6 +5,7 @@
 #include <irc/core/buffer.hpp>
 #include <irc/core/channel.hpp>
 #include <irc/core/sasl.hpp>
+#include <irc/proto/ctcp.hpp>
 #include <irc/proto/message.hpp>
 #include <map>
 #include <optional>
@@ -67,8 +68,13 @@ struct ActionResult {
 
 class Session {
   public:
+    static constexpr std::string_view defaultClientVersion = "jak 0.1.0";
+
     explicit Session(Identity identity, std::optional<SaslCredentials> sasl = std::nullopt,
                      std::size_t scrollbackLimit = TextBuffer::defaultMaxEntries);
+
+    void setClientVersion(std::string version);
+    [[nodiscard]] const std::string &clientVersion() const;
 
     [[nodiscard]] ConnectionState state() const;
     [[nodiscard]] SaslState saslState() const;
@@ -96,6 +102,10 @@ class Session {
     quit(std::optional<std::string_view> reason = std::nullopt) const;
     [[nodiscard]] std::expected<irc::proto::Message, CommandError>
     sendPrivmsg(std::string_view target, std::string_view text);
+    [[nodiscard]] std::expected<irc::proto::Message, CommandError>
+    sendAction(std::string_view target, std::string_view text);
+    [[nodiscard]] std::expected<irc::proto::Message, CommandError>
+    sendCtcp(std::string_view target, std::string_view command, std::string_view params = "") const;
     [[nodiscard]] std::expected<void, ActionError> selectWindow(std::string_view selector);
     void scrollUp(std::size_t lines);
     void scrollDown(std::size_t lines);
@@ -141,7 +151,14 @@ class Session {
     void applyWelcomeParams(const std::vector<std::string> &params);
     void handleJoin(const irc::proto::Message &message);
     void handlePart(const irc::proto::Message &message);
-    void handlePrivmsg(const irc::proto::Message &message);
+    [[nodiscard]] std::vector<irc::proto::Message>
+    handlePrivmsg(const irc::proto::Message &message);
+    [[nodiscard]] std::vector<irc::proto::Message>
+    handlePrivmsgCtcp(const irc::proto::CtcpMessage &ctcp, std::string_view wireTarget,
+                      std::string_view bufferTarget, const std::string &sender);
+    [[nodiscard]] std::vector<irc::proto::Message>
+    makeCtcpReply(const irc::proto::CtcpMessage &ctcp, const std::string &sender) const;
+    void handleNotice(const irc::proto::Message &message);
     void handleNamReply(const irc::proto::Message &message);
     void handleEndOfNames(const irc::proto::Message &message);
     void handleRplTopic(const irc::proto::Message &message);
@@ -184,8 +201,12 @@ class Session {
     [[nodiscard]] std::expected<ActionResult, ActionError> executeNick(std::string_view nick);
     [[nodiscard]] std::expected<ActionResult, ActionError>
     executeNames(std::optional<std::string_view> channel);
+    [[nodiscard]] std::expected<ActionResult, ActionError> executeAction(std::string_view text);
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeCtcp(std::string_view target, std::string_view command, std::string_view params) const;
 
     Identity identity_;
+    std::string clientVersion_ = std::string(defaultClientVersion);
     std::optional<SaslCredentials> sasl_;
     std::size_t scrollbackLimit_ = TextBuffer::defaultMaxEntries;
     SaslState saslState_ = SaslState::Disabled;
