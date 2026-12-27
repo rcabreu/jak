@@ -34,6 +34,7 @@ add_executable(jak_tests
     config_themes_test.cpp
     ctcp_test.cpp
     interactive_app_test.cpp
+    status_diagnostics_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE
