@@ -1,0 +1,131 @@
+#include <irc/core/command.hpp>
+#include <irc/core/session.hpp>
+
+#include <array>
+#include <expected>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace irc::core {
+
+namespace {
+
+using ParseResult = std::expected<UserCommand, InputError>;
+using CommandParser = ParseResult (*)(std::string_view);
+
+struct CommandEntry {
+    std::string_view name;
+    CommandParser parser;
+};
+
+std::string_view trimLeadingSpaces(std::string_view value) {
+    while (!value.empty() && value.front() == ' ') {
+        value.remove_prefix(1);
+    }
+    return value;
+}
+
+std::string_view trimSpaces(std::string_view value) {
+    value = trimLeadingSpaces(value);
+    while (!value.empty() && value.back() == ' ') {
+        value.remove_suffix(1);
+    }
+    return value;
+}
+
+std::pair<std::string_view, std::string_view> splitFirstToken(std::string_view value) {
+    value = trimLeadingSpaces(value);
+    const std::size_t spacePos = value.find(' ');
+    if (spacePos == std::string_view::npos) {
+        return {value, {}};
+    }
+    return {value.substr(0, spacePos), trimLeadingSpaces(value.substr(spacePos + 1))};
+}
+
+bool isChannelPrefix(char character) { return character == '#' || character == '&'; }
+
+ParseResult parseJoinCommand(std::string_view args) {
+    const std::string_view channel = trimSpaces(args);
+    if (channel.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return JoinCommand{std::string(channel)};
+}
+
+ParseResult parsePartCommand(std::string_view args) {
+    const std::string_view trimmed = trimLeadingSpaces(args);
+    if (trimmed.empty()) {
+        return PartCommand{std::nullopt, std::nullopt};
+    }
+    if (!isChannelPrefix(trimmed.front())) {
+        return PartCommand{std::nullopt, std::string(trimmed)};
+    }
+    const auto [channel, rest] = splitFirstToken(trimmed);
+    const std::optional<std::string> reason =
+        rest.empty() ? std::nullopt : std::optional<std::string>(std::string(rest));
+    return PartCommand{std::string(channel), reason};
+}
+
+ParseResult parseMsgCommand(std::string_view args) {
+    const auto [target, text] = splitFirstToken(args);
+    if (target.empty() || text.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return MsgCommand{std::string(target), std::string(text)};
+}
+
+ParseResult parseWindowCommand(std::string_view args) {
+    const std::string_view selector = trimSpaces(args);
+    if (selector.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return WindowCommand{std::string(selector)};
+}
+
+ParseResult parseQuitCommand(std::string_view args) {
+    const std::string_view reason = trimLeadingSpaces(args);
+    if (reason.empty()) {
+        return QuitCommand{std::nullopt};
+    }
+    return QuitCommand{std::string(reason)};
+}
+
+ParseResult parseSlashCommand(std::string_view input) {
+    constexpr std::array<CommandEntry, 6> commands{{
+        {"join", parseJoinCommand},
+        {"part", parsePartCommand},
+        {"msg", parseMsgCommand},
+        {"window", parseWindowCommand},
+        {"win", parseWindowCommand},
+        {"quit", parseQuitCommand},
+    }};
+    const std::string_view body = input.substr(1);
+    const std::size_t spacePos = body.find(' ');
+    const std::string_view rawName =
+        spacePos == std::string_view::npos ? body : body.substr(0, spacePos);
+    const std::string_view args =
+        spacePos == std::string_view::npos ? std::string_view{} : body.substr(spacePos + 1);
+    const std::string lowerName = toAsciiLower(rawName);
+    for (const auto &entry : commands) {
+        if (entry.name == lowerName) {
+            return entry.parser(args);
+        }
+    }
+    return std::unexpected(InputError::UnknownCommand);
+}
+
+}
+
+std::expected<UserCommand, InputError> parseUserCommand(std::string_view input) {
+    if (trimSpaces(input).empty()) {
+        return std::unexpected(InputError::EmptyInput);
+    }
+    if (input.front() != '/') {
+        return SayCommand{std::string(input)};
+    }
+    return parseSlashCommand(input);
+}
+
+}

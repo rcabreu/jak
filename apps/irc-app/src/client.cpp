@@ -30,6 +30,7 @@ constexpr std::size_t readChunkSize = 4096;
 
 using WorkGuard = asio::executor_work_guard<asio::io_context::executor_type>;
 using CommandResult = std::expected<void, irc::core::CommandError>;
+using ActionStatus = std::expected<void, irc::core::ActionError>;
 
 bool isValidIdentity(const irc::core::Identity &identity) {
     return !identity.nick.empty() && !identity.user.empty() && !identity.realName.empty();
@@ -54,6 +55,8 @@ std::optional<asio::ip::tcp::socket> connectTcpSocket(asio::io_context &ioContex
     }
     return socket;
 }
+
+irc::core::WindowInfo defaultStatusWindow() { return irc::core::WindowInfo{1, "status", false}; }
 
 }
 
@@ -107,6 +110,21 @@ struct IrcClient::Impl {
         });
     }
 
+    [[nodiscard]] ActionStatus executeInput(std::string_view input) {
+        std::lock_guard lifecycleLock(lifecycleMutex_);
+        if (isStopped()) {
+            return std::unexpected(irc::core::ActionError::NotRegistered);
+        }
+
+        auto promise = std::make_shared<std::promise<ActionStatus>>();
+        auto future = promise->get_future();
+        std::string inputCopy(input);
+        asio::post(ioContext_, [this, promise, inputCopy = std::move(inputCopy)]() {
+            promise->set_value(executeInputOnIoThread(inputCopy));
+        });
+        return future.get();
+    }
+
     [[nodiscard]] irc::core::ConnectionState state() const {
         std::lock_guard lock(mutex_);
         return state_;
@@ -121,6 +139,36 @@ struct IrcClient::Impl {
     [[nodiscard]] std::vector<std::string> channels() const {
         std::lock_guard lock(mutex_);
         return channels_;
+    }
+
+    [[nodiscard]] std::vector<irc::core::WindowInfo> windows() const {
+        std::lock_guard lock(mutex_);
+        return windows_;
+    }
+
+    [[nodiscard]] irc::core::WindowInfo activeWindow() const {
+        std::lock_guard lock(mutex_);
+        return activeWindow_;
+    }
+
+    [[nodiscard]] irc::tui::ViewState viewState(std::string_view clockText,
+                                                std::string_view inputText) const {
+        std::lock_guard lock(mutex_);
+        std::vector<irc::core::BufferEntry> entries;
+        const auto found = buffers_.find(irc::core::toAsciiLower(activeWindow_.target));
+        if (found != buffers_.end()) {
+            entries = found->second.entries();
+        }
+        return irc::tui::ViewState{
+            std::string(clockText),
+            nick_,
+            activeWindow_.number,
+            activeWindow_.target,
+            serverName_,
+            state_,
+            std::move(entries),
+            std::string(inputText),
+        };
     }
 
     [[nodiscard]] std::vector<irc::core::BufferEntry> bufferEntries(std::string_view target) const {
@@ -154,6 +202,15 @@ struct IrcClient::Impl {
         });
     }
 
+    [[nodiscard]] bool waitForActiveTarget(std::string_view target,
+                                           std::chrono::milliseconds timeout) const {
+        const std::string key = irc::core::toAsciiLower(target);
+        std::unique_lock lock(mutex_);
+        return stateCv_.wait_for(lock, timeout, [this, &key]() {
+            return irc::core::toAsciiLower(activeWindow_.target) == key;
+        });
+    }
+
     [[nodiscard]] bool waitForBufferCount(std::string_view target, std::size_t count,
                                           std::chrono::milliseconds timeout) const {
         const std::string key = irc::core::toAsciiLower(target);
@@ -181,8 +238,12 @@ struct IrcClient::Impl {
         return future.get();
     }
 
+    [[nodiscard]] bool canExecuteSessionAction() const {
+        return !closing_ && !disconnectAfterFlush_ && session_.has_value();
+    }
+
     template <typename Fn> [[nodiscard]] CommandResult executeCommandOnIoThread(Fn &command) {
-        if (closing_ || !session_.has_value()) {
+        if (!canExecuteSessionAction()) {
             return std::unexpected(irc::core::CommandError::NotRegistered);
         }
         const auto message = command(*session_);
@@ -192,6 +253,30 @@ struct IrcClient::Impl {
         enqueueMessages({*message});
         publishSnapshot();
         return {};
+    }
+
+    [[nodiscard]] ActionStatus executeInputOnIoThread(std::string_view input) {
+        if (!canExecuteSessionAction()) {
+            return std::unexpected(irc::core::ActionError::NotRegistered);
+        }
+        const auto result = session_->executeInput(input);
+        if (!result.has_value()) {
+            return std::unexpected(result.error());
+        }
+        enqueueMessages(result->outbound);
+        publishSnapshot();
+        finishQuitIfRequested(result->quitRequested);
+        return {};
+    }
+
+    void finishQuitIfRequested(bool quitRequested) {
+        if (!quitRequested) {
+            return;
+        }
+        disconnectAfterFlush_ = true;
+        if (!writeInFlight_) {
+            handleTransportClosed();
+        }
     }
 
     [[nodiscard]] bool isStopped() const {
@@ -226,6 +311,7 @@ struct IrcClient::Impl {
         outboundQueue_.clear();
         writeInFlight_ = false;
         closing_ = false;
+        disconnectAfterFlush_ = false;
     }
 
     void startSession(asio::ip::tcp::socket socket, irc::core::Identity identity) {
@@ -262,7 +348,11 @@ struct IrcClient::Impl {
         {
             std::lock_guard lock(mutex_);
             state_ = session_->state();
+            nick_ = session_->identity().nick;
+            serverName_ = session_->serverName();
             channels_ = session_->channels();
+            windows_ = session_->windows();
+            activeWindow_ = session_->activeWindow();
             buffers_ = session_->buffers();
         }
         stateCv_.notify_all();
@@ -295,6 +385,10 @@ struct IrcClient::Impl {
             [this](const asio::error_code &error, std::size_t) { onWriteComplete(error); });
     }
 
+    [[nodiscard]] bool shouldCloseAfterWrite(const asio::error_code &error) const {
+        return static_cast<bool>(error) || (disconnectAfterFlush_ && outboundQueue_.empty());
+    }
+
     void onWriteComplete(const asio::error_code &error) {
         writeInFlight_ = false;
         if (!outboundQueue_.empty()) {
@@ -303,7 +397,7 @@ struct IrcClient::Impl {
         if (closing_) {
             return;
         }
-        if (error) {
+        if (shouldCloseAfterWrite(error)) {
             handleTransportClosed();
             return;
         }
@@ -361,10 +455,13 @@ struct IrcClient::Impl {
         }
         const auto replies = session_->onMessage(*parsed);
         publishSnapshot();
-        enqueueMessages(replies);
+        if (!disconnectAfterFlush_) {
+            enqueueMessages(replies);
+        }
     }
 
     void handleTransportClosed() {
+        disconnectAfterFlush_ = false;
         closeSocket();
         if (!writeInFlight_) {
             outboundQueue_.clear();
@@ -386,6 +483,7 @@ struct IrcClient::Impl {
 
     void shutdownOnIoThread() {
         closing_ = true;
+        disconnectAfterFlush_ = false;
         closeSocket();
         if (session_.has_value()) {
             session_->onDisconnected();
@@ -398,7 +496,11 @@ struct IrcClient::Impl {
     mutable std::mutex mutex_;
     mutable std::condition_variable stateCv_;
     irc::core::ConnectionState state_ = irc::core::ConnectionState::Disconnected;
+    std::string nick_;
+    std::string serverName_;
     std::vector<std::string> channels_;
+    std::vector<irc::core::WindowInfo> windows_{defaultStatusWindow()};
+    irc::core::WindowInfo activeWindow_ = defaultStatusWindow();
     std::map<std::string, irc::core::TextBuffer> buffers_;
     bool stopped_ = true;
 
@@ -408,6 +510,7 @@ struct IrcClient::Impl {
     std::deque<std::string> outboundQueue_;
     bool writeInFlight_ = false;
     bool closing_ = false;
+    bool disconnectAfterFlush_ = false;
 
     asio::io_context ioContext_;
     std::optional<WorkGuard> workGuard_;
@@ -434,6 +537,10 @@ std::expected<void, irc::core::CommandError> IrcClient::sendPrivmsg(std::string_
     return impl_->sendPrivmsg(target, text);
 }
 
+std::expected<void, irc::core::ActionError> IrcClient::executeInput(std::string_view input) {
+    return impl_->executeInput(input);
+}
+
 irc::core::ConnectionState IrcClient::state() const { return impl_->state(); }
 
 bool IrcClient::waitForState(irc::core::ConnectionState target,
@@ -442,6 +549,15 @@ bool IrcClient::waitForState(irc::core::ConnectionState target,
 }
 
 std::vector<std::string> IrcClient::channels() const { return impl_->channels(); }
+
+std::vector<irc::core::WindowInfo> IrcClient::windows() const { return impl_->windows(); }
+
+irc::core::WindowInfo IrcClient::activeWindow() const { return impl_->activeWindow(); }
+
+irc::tui::ViewState IrcClient::viewState(std::string_view clockText,
+                                         std::string_view inputText) const {
+    return impl_->viewState(clockText, inputText);
+}
 
 std::vector<irc::core::BufferEntry> IrcClient::bufferEntries(std::string_view target) const {
     return impl_->bufferEntries(target);
@@ -453,6 +569,11 @@ std::vector<std::string> IrcClient::bufferLines(std::string_view target) const {
 
 bool IrcClient::waitForJoined(std::string_view channel, std::chrono::milliseconds timeout) const {
     return impl_->waitForJoined(channel, timeout);
+}
+
+bool IrcClient::waitForActiveTarget(std::string_view target,
+                                    std::chrono::milliseconds timeout) const {
+    return impl_->waitForActiveTarget(target, timeout);
 }
 
 bool IrcClient::waitForBufferCount(std::string_view target, std::size_t count,
