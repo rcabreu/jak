@@ -27,6 +27,7 @@ add_executable(jak_tests
     tui_skeleton_test.cpp
     windows_test.cpp
     nicklist_topic_test.cpp
+    tls_sasl_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE
