@@ -2,8 +2,8 @@
 
 ## Current
 
-- **Last completed slice.** `005-tui-skeleton` via PR #6, merged at `102d5f9` on 2026-12-26.
-- **Next slice.** `006-windows` from `slices/BACKLOG.md`.
+- **Last completed slice.** `006-windows` via PR #7, merged at `b908186` on 2026-12-26.
+- **Next slice.** `007-nicklist-topic` from `slices/BACKLOG.md`.
 
 ## Completed slices
 
@@ -15,3 +15,4 @@
 | `003-connect` | #4 | `ccc98af` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 25/25 tests and 68 `[connect]` assertions passed |
 | `004-join-privmsg` | #5 | `7cadc0d` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 30/30 tests and 86 `[join-privmsg]` assertions passed |
 | `005-tui-skeleton` | #6 | `102d5f9` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 35/35 tests and 32 `[tui]` assertions passed |
+| `006-windows` | #7 | `b908186` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 39/39 tests and 130 `[windows]` assertions passed |
