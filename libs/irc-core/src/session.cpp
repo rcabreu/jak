@@ -164,6 +164,55 @@ std::string formatPartText(std::string_view sender, std::string_view channel,
     return text;
 }
 
+std::optional<std::string_view> optionalNonEmptyParam(const std::vector<std::string> &params,
+                                                      std::size_t index) {
+    if (index >= params.size() || params[index].empty()) {
+        return std::nullopt;
+    }
+    return std::string_view(params[index]);
+}
+
+std::string formatTopicText(std::string_view sender, std::string_view channel,
+                            std::string_view topic) {
+    if (topic.empty()) {
+        return std::string(sender) + " cleared topic of " + std::string(channel);
+    }
+    return std::string(sender) + " changed topic of " + std::string(channel) +
+           " to: " + std::string(topic);
+}
+
+std::string formatModeText(std::string_view sender, std::string_view target,
+                           std::string_view modeSpec, const std::vector<std::string> &args) {
+    std::string text = std::string(sender) + " sets mode " + std::string(modeSpec);
+    for (const auto &arg : args) {
+        text += " " + arg;
+    }
+    text += " on " + std::string(target);
+    return text;
+}
+
+std::string formatQuitText(std::string_view sender, std::optional<std::string_view> reason) {
+    std::string text = std::string(sender) + " has quit";
+    if (reason.has_value()) {
+        text += " (" + std::string(*reason) + ")";
+    }
+    return text;
+}
+
+std::string formatKickText(std::string_view kickedNick, std::string_view channel,
+                           std::string_view sender, std::optional<std::string_view> reason) {
+    std::string text = std::string(kickedNick) + " was kicked from " + std::string(channel) +
+                       " by " + std::string(sender);
+    if (reason.has_value()) {
+        text += " (" + std::string(*reason) + ")";
+    }
+    return text;
+}
+
+bool areValidModeArgs(const std::vector<std::string> &args) {
+    return std::ranges::all_of(args, [](const std::string &arg) { return isValidTarget(arg); });
+}
+
 }
 
 std::string toAsciiLower(std::string_view value) {
@@ -190,6 +239,22 @@ bool Session::isJoined(std::string_view channel) const {
 }
 
 std::vector<std::string> Session::channels() const { return joinedChannels_; }
+
+std::optional<ChannelState> Session::channelState(std::string_view channel) const {
+    const auto found = channels_.find(toAsciiLower(channel));
+    if (found == channels_.end()) {
+        return std::nullopt;
+    }
+    return found->second.channel.snapshot();
+}
+
+std::map<std::string, ChannelState> Session::channelStates() const {
+    std::map<std::string, ChannelState> result;
+    for (const auto &[key, tracked] : channels_) {
+        result.emplace(key, tracked.channel.snapshot());
+    }
+    return result;
+}
 
 const TextBuffer *Session::buffer(std::string_view target) const {
     const auto found = buffers_.find(toAsciiLower(target));
@@ -220,6 +285,7 @@ std::vector<irc::proto::Message> Session::onConnected() {
     state_ = ConnectionState::Registering;
     serverName_.clear();
     joinedChannels_.clear();
+    channels_.clear();
     buffers_.clear();
     resetWindows();
     return {
@@ -243,6 +309,7 @@ std::vector<irc::proto::Message> Session::onMessage(const irc::proto::Message &m
 void Session::onDisconnected() {
     state_ = ConnectionState::Disconnected;
     joinedChannels_.clear();
+    channels_.clear();
 }
 
 std::expected<irc::proto::Message, CommandError> Session::join(std::string_view channel) const {
@@ -327,6 +394,12 @@ std::expected<ActionResult, ActionError> Session::executeInput(std::string_view 
             [this](const MsgCommand &cmd) { return executeMsg(cmd.target, cmd.text); },
             [this](const WindowCommand &cmd) { return executeWindow(cmd.selector); },
             [this](const QuitCommand &cmd) { return executeQuit(asOptionalView(cmd.reason)); },
+            [this](const TopicCommand &cmd) { return executeTopic(asOptionalView(cmd.text)); },
+            [this](const ModeCommand &cmd) {
+                return executeMode(asOptionalView(cmd.target), cmd.modeSpec, cmd.args);
+            },
+            [this](const NickCommand &cmd) { return executeNick(cmd.nick); },
+            [this](const NamesCommand &cmd) { return executeNames(asOptionalView(cmd.channel)); },
         },
         *parsed);
 }
@@ -337,14 +410,32 @@ void Session::resetWindows() {
 }
 
 void Session::handleSessionEvent(const irc::proto::Message &message) {
-    if (message.command == "001") {
-        handleWelcome(message);
-    } else if (message.command == "JOIN") {
-        handleJoin(message);
-    } else if (message.command == "PART") {
-        handlePart(message);
-    } else if (message.command == "PRIVMSG") {
-        handlePrivmsg(message);
+    using Handler = void (Session::*)(const irc::proto::Message &);
+    struct HandlerEntry {
+        std::string_view command;
+        Handler handler;
+    };
+    constexpr std::array<HandlerEntry, 14> handlers{{
+        {"001", &Session::handleWelcome},
+        {"JOIN", &Session::handleJoin},
+        {"PART", &Session::handlePart},
+        {"PRIVMSG", &Session::handlePrivmsg},
+        {"353", &Session::handleNamReply},
+        {"366", &Session::handleEndOfNames},
+        {"332", &Session::handleRplTopic},
+        {"331", &Session::handleRplNoTopic},
+        {"TOPIC", &Session::handleTopic},
+        {"324", &Session::handleChannelModeIs},
+        {"MODE", &Session::handleMode},
+        {"NICK", &Session::handleNick},
+        {"QUIT", &Session::handleQuit},
+        {"KICK", &Session::handleKick},
+    }};
+    for (const auto &entry : handlers) {
+        if (entry.command == message.command) {
+            (this->*entry.handler)(message);
+            return;
+        }
     }
 }
 
@@ -381,6 +472,7 @@ void Session::handleJoin(const irc::proto::Message &message) {
         recordJoinedChannel(channel);
         activateWindow(ensureWindow(channel));
     }
+    ensureChannel(channel).channel.addMember(sender);
     appendToBuffer(channel, BufferEntry{EntryKind::Join, sender, channel});
 }
 
@@ -390,15 +482,13 @@ void Session::handlePart(const irc::proto::Message &message) {
     }
     const std::string &channel = message.params[0];
     const std::string sender(senderView(message.prefix));
-    std::optional<std::string_view> reason;
-    if (message.params.size() >= 2 && !message.params[1].empty()) {
-        reason = message.params[1];
-    }
+    const auto reason = optionalNonEmptyParam(message.params, /*index=*/1);
     appendToBuffer(channel,
                    BufferEntry{EntryKind::System, sender, formatPartText(sender, channel, reason)});
     if (equalsAsciiIgnoreCase(sender, identity_.nick)) {
-        removeJoinedChannel(channel);
-        removeWindow(channel);
+        leaveChannelState(channel);
+    } else if (const auto found = channels_.find(toAsciiLower(channel)); found != channels_.end()) {
+        found->second.channel.removeMember(sender);
     }
 }
 
@@ -412,6 +502,130 @@ void Session::handlePrivmsg(const irc::proto::Message &message) {
     const std::string_view bufferTarget = resolvePrivmsgTarget(target, message.prefix);
     appendToBuffer(bufferTarget, BufferEntry{EntryKind::Message, sender, text});
     updatePrivmsgWindow(target, bufferTarget);
+}
+
+void Session::handleNamReply(const irc::proto::Message &message) {
+    if (message.params.size() < 4) {
+        return;
+    }
+    TrackedChannel &tracked = ensureChannel(message.params[2]);
+    const bool resetExisting = !tracked.receivingNames;
+    tracked.receivingNames = true;
+    tracked.channel.applyNames(message.params[3], resetExisting);
+}
+
+void Session::handleEndOfNames(const irc::proto::Message &message) {
+    if (message.params.size() < 2) {
+        return;
+    }
+    if (const auto found = channels_.find(toAsciiLower(message.params[1]));
+        found != channels_.end()) {
+        found->second.receivingNames = false;
+    }
+}
+
+void Session::handleRplTopic(const irc::proto::Message &message) {
+    if (message.params.size() < 3) {
+        return;
+    }
+    const std::string &channel = message.params[1];
+    const std::string &topic = message.params[2];
+    ensureChannel(channel).channel.setTopic(topic);
+    appendToBuffer(channel, BufferEntry{EntryKind::System, std::string(senderView(message.prefix)),
+                                        "Topic for " + channel + ": " + topic});
+}
+
+void Session::handleRplNoTopic(const irc::proto::Message &message) {
+    if (message.params.size() < 2) {
+        return;
+    }
+    const std::string &channel = message.params[1];
+    ensureChannel(channel).channel.setTopic(/*topic=*/"");
+    appendToBuffer(channel, BufferEntry{EntryKind::System, std::string(senderView(message.prefix)),
+                                        "No topic is set for " + channel});
+}
+
+void Session::handleTopic(const irc::proto::Message &message) {
+    if (message.params.empty()) {
+        return;
+    }
+    const std::string &channel = message.params[0];
+    const std::string_view topic =
+        message.params.size() >= 2 ? std::string_view(message.params[1]) : std::string_view{};
+    const std::string sender(senderView(message.prefix));
+    ensureChannel(channel).channel.setTopic(topic);
+    appendToBuffer(channel,
+                   BufferEntry{EntryKind::System, sender, formatTopicText(sender, channel, topic)});
+}
+
+void Session::handleChannelModeIs(const irc::proto::Message &message) {
+    if (message.params.size() < 3) {
+        return;
+    }
+    const std::vector<std::string> args(message.params.begin() + 3, message.params.end());
+    ensureChannel(message.params[1]).channel.applyModeChanges(message.params[2], args);
+}
+
+void Session::handleMode(const irc::proto::Message &message) {
+    if (message.params.size() < 2) {
+        return;
+    }
+    const std::string &target = message.params[0];
+    const auto found = channels_.find(toAsciiLower(target));
+    if (found == channels_.end()) {
+        return;
+    }
+    const std::string &modeSpec = message.params[1];
+    const std::vector<std::string> args(message.params.begin() + 2, message.params.end());
+    found->second.channel.applyModeChanges(modeSpec, args);
+    const std::string sender(senderView(message.prefix));
+    appendToBuffer(target, BufferEntry{EntryKind::System, sender,
+                                       formatModeText(sender, target, modeSpec, args)});
+}
+
+void Session::handleNick(const irc::proto::Message &message) {
+    if (message.params.empty() || message.params[0].empty()) {
+        return;
+    }
+    const std::string sender(senderView(message.prefix));
+    const std::string &newNick = message.params[0];
+    if (equalsAsciiIgnoreCase(sender, identity_.nick)) {
+        identity_.nick = newNick;
+    }
+    const std::string text = sender + " is now known as " + newNick;
+    for (auto &[key, tracked] : channels_) {
+        if (tracked.channel.renameMember(sender, newNick)) {
+            appendToBuffer(tracked.channel.name(), BufferEntry{EntryKind::System, sender, text});
+        }
+    }
+}
+
+void Session::handleQuit(const irc::proto::Message &message) {
+    const std::string sender(senderView(message.prefix));
+    const auto reason = optionalNonEmptyParam(message.params, /*index=*/0);
+    const std::string text = formatQuitText(sender, reason);
+    for (auto &[key, tracked] : channels_) {
+        if (tracked.channel.removeMember(sender)) {
+            appendToBuffer(tracked.channel.name(), BufferEntry{EntryKind::System, sender, text});
+        }
+    }
+}
+
+void Session::handleKick(const irc::proto::Message &message) {
+    if (message.params.size() < 2) {
+        return;
+    }
+    const std::string &channel = message.params[0];
+    const std::string &kickedNick = message.params[1];
+    const std::string sender(senderView(message.prefix));
+    const auto reason = optionalNonEmptyParam(message.params, /*index=*/2);
+    appendToBuffer(channel, BufferEntry{EntryKind::System, sender,
+                                        formatKickText(kickedNick, channel, sender, reason)});
+    if (equalsAsciiIgnoreCase(kickedNick, identity_.nick)) {
+        leaveChannelState(channel);
+    } else if (const auto found = channels_.find(toAsciiLower(channel)); found != channels_.end()) {
+        found->second.channel.removeMember(kickedNick);
+    }
 }
 
 void Session::updatePrivmsgWindow(std::string_view wireTarget, std::string_view bufferTarget) {
@@ -428,6 +642,13 @@ void Session::updatePrivmsgWindow(std::string_view wireTarget, std::string_view 
     markActivityIfInactive(ensureWindow(bufferTarget));
 }
 
+Session::TrackedChannel &Session::ensureChannel(std::string_view channel) {
+    const std::string key = toAsciiLower(channel);
+    const auto [it, inserted] =
+        channels_.try_emplace(key, TrackedChannel{Channel(std::string(channel)), false});
+    return it->second;
+}
+
 void Session::recordJoinedChannel(const std::string &channel) {
     if (!isJoined(channel)) {
         joinedChannels_.push_back(channel);
@@ -438,6 +659,12 @@ void Session::removeJoinedChannel(std::string_view channel) {
     std::erase_if(joinedChannels_, [channel](const std::string &joined) {
         return equalsAsciiIgnoreCase(joined, channel);
     });
+}
+
+void Session::leaveChannelState(std::string_view channel) {
+    removeJoinedChannel(channel);
+    channels_.erase(toAsciiLower(channel));
+    removeWindow(channel);
 }
 
 std::optional<std::size_t> Session::findWindowIndex(std::string_view target) const {
@@ -575,6 +802,72 @@ Session::executeQuit(std::optional<std::string_view> reason) {
         return std::unexpected(mapCommandError(message.error()));
     }
     return ActionResult{{*message}, true};
+}
+
+std::expected<ActionResult, ActionError>
+Session::executeTopic(std::optional<std::string_view> text) {
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(ActionError::NotRegistered);
+    }
+    const std::string &target = windows_[activeWindowIndex_].target;
+    if (!isValidChannel(target)) {
+        return std::unexpected(ActionError::InvalidChannel);
+    }
+    if (!isValidOptionalReason(text)) {
+        return std::unexpected(ActionError::InvalidText);
+    }
+    std::vector<std::string> params{target};
+    if (text.has_value()) {
+        params.emplace_back(*text);
+    }
+    return ActionResult{{irc::proto::Message{{}, std::nullopt, "TOPIC", std::move(params)}}, false};
+}
+
+std::expected<ActionResult, ActionError>
+Session::executeMode(std::optional<std::string_view> target, std::string_view modeSpec,
+                     const std::vector<std::string> &args) {
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(ActionError::NotRegistered);
+    }
+    const std::string_view resolvedTarget =
+        target.has_value() ? *target : std::string_view(windows_[activeWindowIndex_].target);
+    if (!target.has_value() && !isValidChannel(resolvedTarget)) {
+        return std::unexpected(ActionError::InvalidChannel);
+    }
+    if (!isValidTarget(resolvedTarget)) {
+        return std::unexpected(ActionError::InvalidTarget);
+    }
+    if (!isValidTarget(modeSpec) || !areValidModeArgs(args)) {
+        return std::unexpected(ActionError::InvalidText);
+    }
+    std::vector<std::string> params{std::string(resolvedTarget), std::string(modeSpec)};
+    params.insert(params.end(), args.begin(), args.end());
+    return ActionResult{{irc::proto::Message{{}, std::nullopt, "MODE", std::move(params)}}, false};
+}
+
+std::expected<ActionResult, ActionError> Session::executeNick(std::string_view nick) {
+    if (!isActiveState(state_)) {
+        return std::unexpected(ActionError::NotRegistered);
+    }
+    if (!isValidTarget(nick)) {
+        return std::unexpected(ActionError::InvalidTarget);
+    }
+    return ActionResult{{irc::proto::Message{{}, std::nullopt, "NICK", {std::string(nick)}}},
+                        false};
+}
+
+std::expected<ActionResult, ActionError>
+Session::executeNames(std::optional<std::string_view> channel) {
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(ActionError::NotRegistered);
+    }
+    const std::string_view resolvedChannel =
+        channel.has_value() ? *channel : std::string_view(windows_[activeWindowIndex_].target);
+    if (!isValidChannel(resolvedChannel)) {
+        return std::unexpected(ActionError::InvalidChannel);
+    }
+    return ActionResult{
+        {irc::proto::Message{{}, std::nullopt, "NAMES", {std::string(resolvedChannel)}}}, false};
 }
 
 }

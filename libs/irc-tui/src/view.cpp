@@ -18,6 +18,9 @@ using irc::core::BufferEntry;
 using irc::core::ConnectionState;
 using irc::core::EntryKind;
 
+constexpr int nicklistMinWidth = 40;
+constexpr int nicklistWidth = 16;
+
 std::string_view fallback(std::string_view value, std::string_view defaultValue) {
     return value.empty() ? defaultValue : value;
 }
@@ -89,6 +92,65 @@ ftxui::Element renderMessagePane(const std::vector<BufferEntry> &entries, int pa
     return ftxui::vbox(std::move(rows)) | ftxui::bgcolor(ftxui::Color::Black);
 }
 
+ftxui::Element renderTopicBar(const ViewState &state) {
+    const std::string_view target = fallback(state.activeTarget, /*defaultValue=*/"status");
+    return singleLine(ftxui::hbox({
+               ftxui::text(std::string(target) + ":") | ftxui::bold |
+                   ftxui::color(ftxui::Color::Cyan),
+               ftxui::text(" "),
+               ftxui::text(state.topic) | ftxui::color(ftxui::Color::White),
+               ftxui::filler(),
+           })) |
+           ftxui::bgcolor(ftxui::Color::Blue);
+}
+
+ftxui::Element renderNickRow(const std::vector<std::string> &nicks, std::size_t index) {
+    if (index >= nicks.size()) {
+        return singleLine(ftxui::hbox({
+            ftxui::text("|") | ftxui::color(ftxui::Color::Cyan),
+            ftxui::filler(),
+        }));
+    }
+    return singleLine(ftxui::hbox({
+        ftxui::text("|") | ftxui::color(ftxui::Color::Cyan),
+        ftxui::text(" "),
+        ftxui::text(nicks[index]) | ftxui::color(ftxui::Color::White),
+        ftxui::filler(),
+    }));
+}
+
+ftxui::Element renderNicklistPane(const std::vector<std::string> &nicks, int paneHeight) {
+    const auto visibleCount = static_cast<std::size_t>(paneHeight);
+    ftxui::Elements rows;
+    rows.reserve(visibleCount);
+    for (std::size_t i = 0; i < visibleCount; ++i) {
+        rows.push_back(renderNickRow(nicks, i));
+    }
+    return ftxui::vbox(std::move(rows)) | ftxui::bgcolor(ftxui::Color::Black) |
+           ftxui::size(ftxui::WIDTH, ftxui::EQUAL, nicklistWidth);
+}
+
+ftxui::Element renderMessageArea(const ViewState &state, int viewportWidth, int paneHeight) {
+    if (state.nicks.empty() || viewportWidth < nicklistMinWidth) {
+        return renderMessagePane(state.entries, paneHeight);
+    }
+    const int messageWidth = viewportWidth - nicklistWidth;
+    return ftxui::hbox({
+        renderMessagePane(state.entries, paneHeight) |
+            ftxui::size(ftxui::WIDTH, ftxui::EQUAL, messageWidth),
+        renderNicklistPane(state.nicks, paneHeight),
+    });
+}
+
+std::string formatWindowTarget(std::size_t windowNumber, std::string_view target,
+                               std::string_view channelModes) {
+    std::string value = std::to_string(windowNumber) + ":" + std::string(target);
+    if (!channelModes.empty()) {
+        value += "(" + std::string(channelModes) + ")";
+    }
+    return value;
+}
+
 ftxui::Element renderStatusSegment(std::string_view value) {
     return ftxui::hbox({
         ftxui::text("[") | ftxui::color(ftxui::Color::CyanLight),
@@ -104,7 +166,8 @@ ftxui::Element renderStatusBar(const ViewState &state) {
     const std::string_view server = fallback(state.serverName, /*defaultValue=*/"offline");
     const std::string_view connState = connectionStateLabel(state.connectionState);
     const std::string clockSegment = "[" + std::string(clock) + "]";
-    const std::string windowTarget = std::to_string(state.windowNumber) + ":" + std::string(target);
+    const std::string windowTarget =
+        formatWindowTarget(state.windowNumber, target, state.channelModes);
 
     return singleLine(ftxui::hbox({
                ftxui::text(clockSegment) | ftxui::bold | ftxui::color(ftxui::Color::CyanLight),
@@ -144,8 +207,16 @@ ftxui::Element buildDocument(const ViewState &state, ViewportSize viewport) {
             renderInputBar(state),
         });
     }
+    if (!state.topic.empty() && viewport.height >= 4) {
+        return ftxui::vbox({
+            renderTopicBar(state),
+            renderMessageArea(state, viewport.width, viewport.height - 3),
+            renderStatusBar(state),
+            renderInputBar(state),
+        });
+    }
     return ftxui::vbox({
-        renderMessagePane(state.entries, viewport.height - 2),
+        renderMessageArea(state, viewport.width, viewport.height - 2),
         renderStatusBar(state),
         renderInputBar(state),
     });

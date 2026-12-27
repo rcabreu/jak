@@ -5,10 +5,12 @@
 #include <cstdint>
 #include <expected>
 #include <irc/core/buffer.hpp>
+#include <irc/core/channel.hpp>
 #include <irc/core/command.hpp>
 #include <irc/core/session.hpp>
 #include <irc/tui/view.hpp>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -48,6 +50,8 @@ class IrcClient {
     [[nodiscard]] bool waitForState(irc::core::ConnectionState target,
                                     std::chrono::milliseconds timeout) const;
     [[nodiscard]] std::vector<std::string> channels() const;
+    [[nodiscard]] std::optional<irc::core::ChannelState>
+    channelState(std::string_view channel) const;
     [[nodiscard]] std::vector<irc::core::WindowInfo> windows() const;
     [[nodiscard]] irc::core::WindowInfo activeWindow() const;
     [[nodiscard]] irc::tui::ViewState viewState(std::string_view clockText,

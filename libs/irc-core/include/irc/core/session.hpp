@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <expected>
 #include <irc/core/buffer.hpp>
+#include <irc/core/channel.hpp>
 #include <irc/proto/message.hpp>
 #include <map>
 #include <optional>
@@ -71,6 +72,8 @@ class Session {
     [[nodiscard]] const std::string &serverName() const;
     [[nodiscard]] bool isJoined(std::string_view channel) const;
     [[nodiscard]] std::vector<std::string> channels() const;
+    [[nodiscard]] std::optional<ChannelState> channelState(std::string_view channel) const;
+    [[nodiscard]] std::map<std::string, ChannelState> channelStates() const;
     [[nodiscard]] const TextBuffer *buffer(std::string_view target) const;
     [[nodiscard]] const std::map<std::string, TextBuffer> &buffers() const;
     [[nodiscard]] std::vector<WindowInfo> windows() const;
@@ -97,6 +100,11 @@ class Session {
         bool hasActivity = false;
     };
 
+    struct TrackedChannel {
+        Channel channel;
+        bool receivingNames = false;
+    };
+
     void resetWindows();
     void handleSessionEvent(const irc::proto::Message &message);
     void handleWelcome(const irc::proto::Message &message);
@@ -104,9 +112,21 @@ class Session {
     void handleJoin(const irc::proto::Message &message);
     void handlePart(const irc::proto::Message &message);
     void handlePrivmsg(const irc::proto::Message &message);
+    void handleNamReply(const irc::proto::Message &message);
+    void handleEndOfNames(const irc::proto::Message &message);
+    void handleRplTopic(const irc::proto::Message &message);
+    void handleRplNoTopic(const irc::proto::Message &message);
+    void handleTopic(const irc::proto::Message &message);
+    void handleChannelModeIs(const irc::proto::Message &message);
+    void handleMode(const irc::proto::Message &message);
+    void handleNick(const irc::proto::Message &message);
+    void handleQuit(const irc::proto::Message &message);
+    void handleKick(const irc::proto::Message &message);
     void updatePrivmsgWindow(std::string_view wireTarget, std::string_view bufferTarget);
+    TrackedChannel &ensureChannel(std::string_view channel);
     void recordJoinedChannel(const std::string &channel);
     void removeJoinedChannel(std::string_view channel);
+    void leaveChannelState(std::string_view channel);
     [[nodiscard]] std::optional<std::size_t> findWindowIndex(std::string_view target) const;
     [[nodiscard]] std::optional<std::size_t> resolveWindowIndex(std::string_view selector) const;
     std::size_t ensureWindow(std::string_view target);
@@ -126,11 +146,20 @@ class Session {
     [[nodiscard]] std::expected<ActionResult, ActionError> executeWindow(std::string_view selector);
     [[nodiscard]] std::expected<ActionResult, ActionError>
     executeQuit(std::optional<std::string_view> reason);
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeTopic(std::optional<std::string_view> text);
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeMode(std::optional<std::string_view> target, std::string_view modeSpec,
+                const std::vector<std::string> &args);
+    [[nodiscard]] std::expected<ActionResult, ActionError> executeNick(std::string_view nick);
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeNames(std::optional<std::string_view> channel);
 
     Identity identity_;
     ConnectionState state_ = ConnectionState::Disconnected;
     std::string serverName_;
     std::vector<std::string> joinedChannels_;
+    std::map<std::string, TrackedChannel> channels_;
     std::vector<WindowSlot> windows_;
     std::size_t activeWindowIndex_ = 0;
     std::map<std::string, TextBuffer> buffers_;

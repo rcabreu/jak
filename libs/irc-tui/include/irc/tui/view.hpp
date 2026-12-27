@@ -18,6 +18,9 @@ struct ViewState {
     irc::core::ConnectionState connectionState = irc::core::ConnectionState::Disconnected;
     std::vector<irc::core::BufferEntry> entries;
     std::string inputText;
+    std::string topic;
+    std::string channelModes;
+    std::vector<std::string> nicks;
 };
 
 struct ViewportSize {

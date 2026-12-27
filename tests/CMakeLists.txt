@@ -26,6 +26,7 @@ add_executable(jak_tests
     join_privmsg_test.cpp
     tui_skeleton_test.cpp
     windows_test.cpp
+    nicklist_topic_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE

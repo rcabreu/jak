@@ -2,11 +2,13 @@
 #include <irc/core/session.hpp>
 
 #include <array>
+#include <cstddef>
 #include <expected>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace irc::core {
 
@@ -92,14 +94,71 @@ ParseResult parseQuitCommand(std::string_view args) {
     return QuitCommand{std::string(reason)};
 }
 
+std::vector<std::string> splitWhitespaceTokens(std::string_view value) {
+    std::vector<std::string> tokens;
+    value = trimLeadingSpaces(value);
+    while (!value.empty()) {
+        const auto [token, rest] = splitFirstToken(value);
+        tokens.emplace_back(token);
+        value = rest;
+    }
+    return tokens;
+}
+
+bool isModePrefix(char character) { return character == '+' || character == '-'; }
+
+ParseResult parseTopicCommand(std::string_view args) {
+    const std::string_view text = trimSpaces(args);
+    if (text.empty()) {
+        return TopicCommand{std::nullopt};
+    }
+    return TopicCommand{std::string(text)};
+}
+
+ParseResult parseModeCommand(std::string_view args) {
+    auto tokens = splitWhitespaceTokens(args);
+    if (tokens.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    if (isModePrefix(tokens[0].front())) {
+        std::vector<std::string> modeArgs(tokens.begin() + 1, tokens.end());
+        return ModeCommand{std::nullopt, std::move(tokens[0]), std::move(modeArgs)};
+    }
+    if (tokens.size() < 2) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    std::vector<std::string> modeArgs(tokens.begin() + 2, tokens.end());
+    return ModeCommand{std::move(tokens[0]), std::move(tokens[1]), std::move(modeArgs)};
+}
+
+ParseResult parseNickCommand(std::string_view args) {
+    const auto [nick, rest] = splitFirstToken(args);
+    if (nick.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return NickCommand{std::string(nick)};
+}
+
+ParseResult parseNamesCommand(std::string_view args) {
+    const auto [channel, rest] = splitFirstToken(args);
+    if (channel.empty()) {
+        return NamesCommand{std::nullopt};
+    }
+    return NamesCommand{std::string(channel)};
+}
+
 ParseResult parseSlashCommand(std::string_view input) {
-    constexpr std::array<CommandEntry, 6> commands{{
+    constexpr std::array<CommandEntry, 10> commands{{
         {"join", parseJoinCommand},
         {"part", parsePartCommand},
         {"msg", parseMsgCommand},
         {"window", parseWindowCommand},
         {"win", parseWindowCommand},
         {"quit", parseQuitCommand},
+        {"topic", parseTopicCommand},
+        {"mode", parseModeCommand},
+        {"nick", parseNickCommand},
+        {"names", parseNamesCommand},
     }};
     const std::string_view body = input.substr(1);
     const std::size_t spacePos = body.find(' ');
