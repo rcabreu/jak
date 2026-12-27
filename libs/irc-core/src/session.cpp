@@ -143,6 +143,60 @@ irc::proto::Message makePong(const irc::proto::Message &ping) {
     return irc::proto::Message{{}, std::nullopt, "PONG", ping.params};
 }
 
+irc::proto::Message makeCapEnd() { return irc::proto::Message{{}, std::nullopt, "CAP", {"END"}}; }
+
+bool csvContainsIgnoreCase(std::string_view csv, std::string_view target) {
+    std::size_t pos = 0;
+    while (pos <= csv.size()) {
+        const std::size_t comma = csv.find(',', pos);
+        const std::size_t end = comma == std::string_view::npos ? csv.size() : comma;
+        if (equalsAsciiIgnoreCase(csv.substr(pos, end - pos), target)) {
+            return true;
+        }
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        pos = comma + 1;
+    }
+    return false;
+}
+
+bool capTokenSupportsSaslPlain(std::string_view token) {
+    if (equalsAsciiIgnoreCase(token, /*rhs=*/"sasl")) {
+        return true;
+    }
+    constexpr std::string_view saslPrefix = "sasl=";
+    if (token.size() < saslPrefix.size() ||
+        !equalsAsciiIgnoreCase(token.substr(0, saslPrefix.size()), saslPrefix)) {
+        return false;
+    }
+    return csvContainsIgnoreCase(token.substr(saslPrefix.size()), /*target=*/"PLAIN");
+}
+
+bool isSaslCapName(std::string_view token) { return equalsAsciiIgnoreCase(token, /*rhs=*/"sasl"); }
+
+bool capListContains(std::string_view capList, bool (*predicate)(std::string_view)) {
+    std::size_t pos = 0;
+    while (pos < capList.size()) {
+        const std::size_t tokenStart = capList.find_first_not_of(' ', pos);
+        if (tokenStart == std::string_view::npos) {
+            break;
+        }
+        const std::size_t tokenEnd = capList.find(' ', tokenStart);
+        const std::size_t count =
+            tokenEnd == std::string_view::npos ? std::string_view::npos : tokenEnd - tokenStart;
+        if (predicate(capList.substr(tokenStart, count))) {
+            return true;
+        }
+        pos = tokenEnd;
+    }
+    return false;
+}
+
+bool isMultilineCapLs(const std::vector<std::string> &params) {
+    return params.size() >= 4 && params[2] == "*";
+}
+
 std::string_view senderView(const std::optional<irc::proto::Prefix> &prefix) {
     return prefix.has_value() ? std::string_view(prefix->name) : std::string_view{};
 }
@@ -224,9 +278,14 @@ std::string toAsciiLower(std::string_view value) {
     return result;
 }
 
-Session::Session(Identity identity) : identity_(std::move(identity)) { resetWindows(); }
+Session::Session(Identity identity, std::optional<SaslCredentials> sasl)
+    : identity_(std::move(identity)), sasl_(std::move(sasl)) {
+    resetWindows();
+}
 
 ConnectionState Session::state() const { return state_; }
+
+SaslState Session::saslState() const { return saslState_; }
 
 const Identity &Session::identity() const { return identity_; }
 
@@ -288,11 +347,19 @@ std::vector<irc::proto::Message> Session::onConnected() {
     channels_.clear();
     buffers_.clear();
     resetWindows();
-    return {
-        irc::proto::Message{{}, std::nullopt, "NICK", {identity_.nick}},
-        irc::proto::Message{
-            {}, std::nullopt, "USER", {identity_.user, "0", "*", identity_.realName}},
-    };
+    saslAdvertised_ = false;
+
+    std::vector<irc::proto::Message> handshake;
+    if (sasl_.has_value()) {
+        saslState_ = SaslState::NegotiatingCap;
+        handshake.push_back(irc::proto::Message{{}, std::nullopt, "CAP", {"LS", "302"}});
+    } else {
+        saslState_ = SaslState::Disabled;
+    }
+    handshake.push_back(irc::proto::Message{{}, std::nullopt, "NICK", {identity_.nick}});
+    handshake.push_back(irc::proto::Message{
+        {}, std::nullopt, "USER", {identity_.user, "0", "*", identity_.realName}});
+    return handshake;
 }
 
 std::vector<irc::proto::Message> Session::onMessage(const irc::proto::Message &message) {
@@ -301,6 +368,9 @@ std::vector<irc::proto::Message> Session::onMessage(const irc::proto::Message &m
     }
     if (message.command == "PING") {
         return {makePong(message)};
+    }
+    if (auto saslReplies = handleSaslEvent(message)) {
+        return std::move(*saslReplies);
     }
     handleSessionEvent(message);
     return {};
@@ -407,6 +477,151 @@ std::expected<ActionResult, ActionError> Session::executeInput(std::string_view 
 void Session::resetWindows() {
     windows_ = {WindowSlot{std::string(statusTarget), false}};
     activeWindowIndex_ = 0;
+}
+
+std::optional<std::vector<irc::proto::Message>>
+Session::handleSaslEvent(const irc::proto::Message &message) {
+    using Handler = std::vector<irc::proto::Message> (Session::*)(const irc::proto::Message &);
+    struct HandlerEntry {
+        std::string_view command;
+        Handler handler;
+    };
+    constexpr std::array<HandlerEntry, 8> handlers{{
+        {"CAP", &Session::handleCap},
+        {"AUTHENTICATE", &Session::handleAuthenticate},
+        {"900", &Session::handleSaslLoggedIn},
+        {"903", &Session::handleSaslSuccess},
+        {"904", &Session::handleSaslFailure},
+        {"905", &Session::handleSaslFailure},
+        {"906", &Session::handleSaslFailure},
+        {"907", &Session::handleSaslAlready},
+    }};
+    for (const auto &entry : handlers) {
+        if (entry.command == message.command) {
+            return (this->*entry.handler)(message);
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<irc::proto::Message> Session::handleCap(const irc::proto::Message &message) {
+    if (saslState_ != SaslState::NegotiatingCap || message.params.size() < 2) {
+        return {};
+    }
+    using CapHandler = std::vector<irc::proto::Message> (Session::*)(
+        const std::vector<std::string> &, std::string_view);
+    constexpr std::array<std::pair<std::string_view, CapHandler>, 3> subcommands{{
+        {"LS", &Session::handleCapLs},
+        {"ACK", &Session::handleCapAck},
+        {"NAK", &Session::handleCapNak},
+    }};
+    for (const auto &[name, handler] : subcommands) {
+        if (equalsAsciiIgnoreCase(message.params[1], name)) {
+            return (this->*handler)(message.params, senderView(message.prefix));
+        }
+    }
+    return {};
+}
+
+void Session::recordSaslAdvertisement(const std::vector<std::string> &params,
+                                      std::size_t listIndex) {
+    if (listIndex < params.size() &&
+        capListContains(params[listIndex], capTokenSupportsSaslPlain)) {
+        saslAdvertised_ = true;
+    }
+}
+
+std::vector<irc::proto::Message> Session::handleCapLs(const std::vector<std::string> &params,
+                                                      std::string_view sender) {
+    const bool multiline = isMultilineCapLs(params);
+    recordSaslAdvertisement(params, multiline ? 3 : 2);
+    if (multiline) {
+        return {};
+    }
+    if (saslAdvertised_) {
+        return {irc::proto::Message{{}, std::nullopt, "CAP", {"REQ", "sasl"}}};
+    }
+    saslState_ = SaslState::Failed;
+    appendToBuffer(statusTarget, BufferEntry{EntryKind::System, std::string(sender),
+                                             "SASL not supported by server"});
+    return {makeCapEnd()};
+}
+
+std::vector<irc::proto::Message> Session::handleCapAck(const std::vector<std::string> &params,
+                                                       std::string_view) {
+    if (params.size() < 3 || !capListContains(params[2], isSaslCapName)) {
+        return {};
+    }
+    saslState_ = SaslState::Authenticating;
+    return {irc::proto::Message{{}, std::nullopt, "AUTHENTICATE", {"PLAIN"}}};
+}
+
+std::vector<irc::proto::Message> Session::handleCapNak(const std::vector<std::string> &params,
+                                                       std::string_view sender) {
+    if (params.size() < 3 || !capListContains(params[2], isSaslCapName)) {
+        return {};
+    }
+    saslState_ = SaslState::Failed;
+    appendToBuffer(statusTarget,
+                   BufferEntry{EntryKind::System, std::string(sender), "SASL capability rejected"});
+    return {makeCapEnd()};
+}
+
+bool Session::canSendSaslPayload(const irc::proto::Message &message) const {
+    return saslState_ == SaslState::Authenticating && sasl_.has_value() &&
+           !message.params.empty() && message.params[0] == "+";
+}
+
+std::vector<irc::proto::Message> Session::handleAuthenticate(const irc::proto::Message &message) {
+    if (!canSendSaslPayload(message)) {
+        return {};
+    }
+    std::vector<irc::proto::Message> replies;
+    for (const auto &chunk : chunkSaslPayload(encodeSaslPlain(*sasl_))) {
+        replies.push_back(irc::proto::Message{{}, std::nullopt, "AUTHENTICATE", {chunk}});
+    }
+    return replies;
+}
+
+std::vector<irc::proto::Message> Session::handleSaslLoggedIn(const irc::proto::Message &message) {
+    const std::string text =
+        message.params.size() >= 4 ? message.params[3] : std::string("Logged in via SASL");
+    appendToBuffer(statusTarget,
+                   BufferEntry{EntryKind::System, std::string(senderView(message.prefix)), text});
+    return {};
+}
+
+std::vector<irc::proto::Message> Session::handleSaslSuccess(const irc::proto::Message &message) {
+    if (saslState_ != SaslState::Authenticating) {
+        return {};
+    }
+    saslState_ = SaslState::Succeeded;
+    const std::string text = message.params.size() >= 2
+                                 ? message.params[1]
+                                 : std::string("SASL authentication successful");
+    appendToBuffer(statusTarget,
+                   BufferEntry{EntryKind::System, std::string(senderView(message.prefix)), text});
+    return {makeCapEnd()};
+}
+
+std::vector<irc::proto::Message> Session::handleSaslFailure(const irc::proto::Message &message) {
+    if (saslState_ != SaslState::Authenticating) {
+        return {};
+    }
+    saslState_ = SaslState::Failed;
+    const std::string text =
+        message.params.size() >= 2 ? message.params[1] : std::string("SASL authentication failed");
+    appendToBuffer(statusTarget,
+                   BufferEntry{EntryKind::System, std::string(senderView(message.prefix)), text});
+    return {makeCapEnd()};
+}
+
+std::vector<irc::proto::Message> Session::handleSaslAlready(const irc::proto::Message &) {
+    if (saslState_ != SaslState::Authenticating) {
+        return {};
+    }
+    saslState_ = SaslState::Succeeded;
+    return {makeCapEnd()};
 }
 
 void Session::handleSessionEvent(const irc::proto::Message &message) {

@@ -28,9 +28,15 @@ struct CloseConnection {};
 
 using ScriptStep = std::variant<SendLine, SendRaw, ExpectCommand, CloseConnection>;
 
+struct FakeServerOptions {
+    bool enableTls = false;
+    std::string commonName = "localhost";
+};
+
 class FakeIrcServer {
   public:
     explicit FakeIrcServer(std::vector<ScriptStep> script = {});
+    FakeIrcServer(std::vector<ScriptStep> script, FakeServerOptions options);
     ~FakeIrcServer();
 
     FakeIrcServer(const FakeIrcServer &) = delete;
@@ -40,6 +46,7 @@ class FakeIrcServer {
 
     [[nodiscard]] std::string host() const;
     [[nodiscard]] std::uint16_t port() const;
+    [[nodiscard]] std::string certPem() const;
 
     void sendLine(std::string_view line);
 

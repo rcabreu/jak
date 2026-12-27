@@ -7,6 +7,7 @@
 #include <irc/core/buffer.hpp>
 #include <irc/core/channel.hpp>
 #include <irc/core/command.hpp>
+#include <irc/core/sasl.hpp>
 #include <irc/core/session.hpp>
 #include <irc/tui/view.hpp>
 #include <memory>
@@ -17,15 +18,28 @@
 
 namespace irc::app {
 
+struct TlsConfig {
+    bool enabled = false;
+    bool verifyPeer = true;
+    std::string caCertPem{};
+    std::string caCertFile{};
+    std::string serverName{};
+    bool operator==(const TlsConfig &) const = default;
+};
+
 struct ConnectConfig {
     std::string host;
     std::uint16_t port = 6667;
     irc::core::Identity identity;
+    TlsConfig tls{};
+    std::optional<irc::core::SaslCredentials> sasl = std::nullopt;
 };
 
 enum class ConnectError {
     InvalidConfig,
     ConnectFailed,
+    TlsConfigFailed,
+    TlsHandshakeFailed,
 };
 
 class IrcClient {
@@ -47,6 +61,8 @@ class IrcClient {
     [[nodiscard]] std::expected<void, irc::core::ActionError> executeInput(std::string_view input);
 
     [[nodiscard]] irc::core::ConnectionState state() const;
+    [[nodiscard]] irc::core::SaslState saslState() const;
+    [[nodiscard]] bool isTls() const;
     [[nodiscard]] bool waitForState(irc::core::ConnectionState target,
                                     std::chrono::milliseconds timeout) const;
     [[nodiscard]] std::vector<std::string> channels() const;

@@ -1,4 +1,5 @@
 find_package(asio CONFIG REQUIRED)
+find_package(OpenSSL REQUIRED)
 
 add_library(irc-app-lib STATIC
     src/client.cpp
@@ -15,6 +16,8 @@ target_link_libraries(irc-app-lib
         irc-proto
     PRIVATE
         asio::asio
+        OpenSSL::SSL
+        OpenSSL::Crypto
         jak_options
 )
 
