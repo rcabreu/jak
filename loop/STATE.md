@@ -2,8 +2,8 @@
 
 ## Current
 
-- **Last completed slice.** `007-nicklist-topic` via PR #8, merged at `1323bbb` on 2026-12-26.
-- **Next slice.** `008-tls-sasl` from `slices/BACKLOG.md`.
+- **Last completed slice.** `008-tls-sasl` via PR #9, merged at `1d43804` on 2026-12-26.
+- **Next slice.** `009-config-themes` from `slices/BACKLOG.md`.
 
 ## Completed slices
 
@@ -17,3 +17,4 @@
 | `005-tui-skeleton` | #6 | `102d5f9` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 35/35 tests and 32 `[tui]` assertions passed |
 | `006-windows` | #7 | `b908186` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 39/39 tests and 130 `[windows]` assertions passed |
 | `007-nicklist-topic` | #8 | `1323bbb` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 44/44 tests and 123 `[nicklist]` assertions passed |
+| `008-tls-sasl` | #9 | `1d43804` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 49/49 tests and 71 `[tls-sasl]` assertions passed |
