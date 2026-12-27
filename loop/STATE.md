@@ -2,8 +2,8 @@
 
 ## Current
 
-- **Last completed slice.** `009-config-themes` via PR #10, merged at `fcbd3c1` on 2026-12-27.
-- **Next slice.** `010-ctcp-dcc` from `slices/BACKLOG.md`.
+- **Last completed slice.** `010-ctcp-dcc` via PR #11, merged at `9f606e7` on 2026-12-27.
+- **Next slice.** Original backlog (`000` through `010`) complete; awaiting next backlog items (for example interactive FTXUI event loop in `apps/irc-app/src/main.cpp`).
 
 ## Completed slices
 
@@ -19,3 +19,4 @@
 | `007-nicklist-topic` | #8 | `1323bbb` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 44/44 tests and 123 `[nicklist]` assertions passed |
 | `008-tls-sasl` | #9 | `1d43804` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 49/49 tests and 71 `[tls-sasl]` assertions passed |
 | `009-config-themes` | #10 | `fcbd3c1` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 53/53 tests and 94 `[config-themes]` assertions passed |
+| `010-ctcp-dcc` | #11 | `9f606e7` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 58/58 tests and 70 `[ctcp]` assertions passed |
