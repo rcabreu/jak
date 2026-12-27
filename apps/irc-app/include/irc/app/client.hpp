@@ -64,6 +64,7 @@ class IrcClient {
     [[nodiscard]] std::expected<void, irc::core::CommandError> sendPrivmsg(std::string_view target,
                                                                            std::string_view text);
     [[nodiscard]] std::expected<void, irc::core::ActionError> executeInput(std::string_view input);
+    void appendLocalNotice(std::string_view text);
     void scrollUp(std::size_t lines);
     void scrollDown(std::size_t lines);
     void scrollToBottom();

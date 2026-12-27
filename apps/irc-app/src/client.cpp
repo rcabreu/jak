@@ -207,6 +207,28 @@ struct IrcClient::Impl {
         return future.get();
     }
 
+    void appendLocalNotice(std::string_view text) {
+        if (text.empty()) {
+            return;
+        }
+        std::lock_guard lifecycleLock(lifecycleMutex_);
+        if (isStopped()) {
+            appendLocalNoticeWhenStopped(text);
+            return;
+        }
+        auto promise = std::make_shared<std::promise<void>>();
+        auto future = promise->get_future();
+        std::string textCopy(text);
+        asio::post(ioContext_, [this, promise, textCopy = std::move(textCopy)]() {
+            if (session_.has_value() && !closing_) {
+                session_->appendLocalNotice(textCopy);
+                publishSnapshot();
+            }
+            promise->set_value();
+        });
+        future.get();
+    }
+
     void scrollUp(std::size_t lines) {
         dispatchScroll([lines](irc::core::Session &session) { session.scrollUp(lines); });
     }
@@ -371,6 +393,24 @@ struct IrcClient::Impl {
     }
 
   private:
+    void appendLocalNoticeWhenStopped(std::string_view text) {
+        std::function<void()> callback;
+        {
+            std::lock_guard lock(mutex_);
+            const std::string key = irc::core::toAsciiLower(activeWindow_.target);
+            const auto [it, inserted] =
+                buffers_.try_emplace(key, irc::core::TextBuffer::defaultMaxEntries);
+            it->second.append(
+                irc::core::BufferEntry{irc::core::EntryKind::System, "", std::string(text)});
+            if (onUpdate_) {
+                callback = onUpdate_;
+                ++callbacksInFlight_;
+            }
+        }
+        invokeUpdateCallback(callback);
+        stateCv_.notify_all();
+    }
+
     template <typename Fn> void dispatchScroll(Fn &&action) {
         std::lock_guard lifecycleLock(lifecycleMutex_);
         if (isStopped()) {
@@ -665,7 +705,8 @@ struct IrcClient::Impl {
             return;
         }
         if (shouldCloseAfterWrite(error)) {
-            handleTransportClosed();
+            const std::string reason = error ? error.message() : std::string{};
+            handleTransportClosed(reason);
             return;
         }
         drainOutbound();
@@ -694,7 +735,8 @@ struct IrcClient::Impl {
             consumeReadBytes(bytesTransferred);
         }
         if (error) {
-            handleTransportClosed();
+            const std::string reason = error.message();
+            handleTransportClosed(reason);
             return;
         }
         startRead();
@@ -754,7 +796,7 @@ struct IrcClient::Impl {
         enqueueMessages(replies);
     }
 
-    void handleTransportClosed() {
+    void handleTransportClosed(std::string_view reason = "") {
         if (transportClosed_) {
             return;
         }
@@ -765,7 +807,7 @@ struct IrcClient::Impl {
             outboundQueue_.clear();
         }
         if (session_.has_value()) {
-            session_->onDisconnected();
+            session_->onDisconnected(reason);
         }
         publishSnapshot(/*notifyCallback=*/true);
     }
@@ -853,6 +895,8 @@ std::expected<void, irc::core::CommandError> IrcClient::sendPrivmsg(std::string_
 std::expected<void, irc::core::ActionError> IrcClient::executeInput(std::string_view input) {
     return impl_->executeInput(input);
 }
+
+void IrcClient::appendLocalNotice(std::string_view text) { impl_->appendLocalNotice(text); }
 
 void IrcClient::scrollUp(std::size_t lines) { impl_->scrollUp(lines); }
 

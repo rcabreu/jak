@@ -15,6 +15,9 @@
 10. 010-ctcp-dcc: CTCP VERSION/ACTION; DCC stays out until decided.
 11. 011-interactive-app: interactive FTXUI terminal UI, key bindings, CLI flags,
     auto-join on 001, and runnable irc-app entrypoint.
+12. 012-status-diagnostics: route server/AUTH notices, ERROR lines, server
+    numerics (MOTD and 4xx/5xx), disconnect reasons, and local command errors
+    to visible buffers.
 
 Each slice gets its own file before work starts: goal, observable
 acceptance criteria, the tests that prove it, files it may touch,
