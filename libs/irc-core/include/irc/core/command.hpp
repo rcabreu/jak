@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 namespace irc::core {
 
@@ -40,8 +41,30 @@ struct QuitCommand {
     bool operator==(const QuitCommand &) const = default;
 };
 
-using UserCommand =
-    std::variant<SayCommand, JoinCommand, PartCommand, MsgCommand, WindowCommand, QuitCommand>;
+struct TopicCommand {
+    std::optional<std::string> text;
+    bool operator==(const TopicCommand &) const = default;
+};
+
+struct ModeCommand {
+    std::optional<std::string> target;
+    std::string modeSpec;
+    std::vector<std::string> args;
+    bool operator==(const ModeCommand &) const = default;
+};
+
+struct NickCommand {
+    std::string nick;
+    bool operator==(const NickCommand &) const = default;
+};
+
+struct NamesCommand {
+    std::optional<std::string> channel;
+    bool operator==(const NamesCommand &) const = default;
+};
+
+using UserCommand = std::variant<SayCommand, JoinCommand, PartCommand, MsgCommand, WindowCommand,
+                                 QuitCommand, TopicCommand, ModeCommand, NickCommand, NamesCommand>;
 
 enum class InputError {
     EmptyInput,

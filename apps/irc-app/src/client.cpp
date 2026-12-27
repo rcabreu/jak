@@ -58,6 +58,15 @@ std::optional<asio::ip::tcp::socket> connectTcpSocket(asio::io_context &ioContex
 
 irc::core::WindowInfo defaultStatusWindow() { return irc::core::WindowInfo{1, "status", false}; }
 
+std::vector<std::string> formatChannelNicks(const std::vector<irc::core::ChannelMember> &members) {
+    std::vector<std::string> nicks;
+    nicks.reserve(members.size());
+    for (const auto &member : members) {
+        nicks.push_back(irc::core::formatMember(member));
+    }
+    return nicks;
+}
+
 }
 
 struct IrcClient::Impl {
@@ -141,6 +150,17 @@ struct IrcClient::Impl {
         return channels_;
     }
 
+    [[nodiscard]] std::optional<irc::core::ChannelState>
+    channelState(std::string_view channel) const {
+        const std::string key = irc::core::toAsciiLower(channel);
+        std::lock_guard lock(mutex_);
+        const auto found = channelStates_.find(key);
+        if (found == channelStates_.end()) {
+            return std::nullopt;
+        }
+        return found->second;
+    }
+
     [[nodiscard]] std::vector<irc::core::WindowInfo> windows() const {
         std::lock_guard lock(mutex_);
         return windows_;
@@ -154,10 +174,18 @@ struct IrcClient::Impl {
     [[nodiscard]] irc::tui::ViewState viewState(std::string_view clockText,
                                                 std::string_view inputText) const {
         std::lock_guard lock(mutex_);
+        const std::string targetKey = irc::core::toAsciiLower(activeWindow_.target);
         std::vector<irc::core::BufferEntry> entries;
-        const auto found = buffers_.find(irc::core::toAsciiLower(activeWindow_.target));
-        if (found != buffers_.end()) {
+        if (const auto found = buffers_.find(targetKey); found != buffers_.end()) {
             entries = found->second.entries();
+        }
+        std::string topic;
+        std::string channelModes;
+        std::vector<std::string> nicks;
+        if (const auto found = channelStates_.find(targetKey); found != channelStates_.end()) {
+            topic = found->second.topic;
+            channelModes = found->second.modes;
+            nicks = formatChannelNicks(found->second.members);
         }
         return irc::tui::ViewState{
             std::string(clockText),
@@ -168,6 +196,9 @@ struct IrcClient::Impl {
             state_,
             std::move(entries),
             std::string(inputText),
+            std::move(topic),
+            std::move(channelModes),
+            std::move(nicks),
         };
     }
 
@@ -351,6 +382,7 @@ struct IrcClient::Impl {
             nick_ = session_->identity().nick;
             serverName_ = session_->serverName();
             channels_ = session_->channels();
+            channelStates_ = session_->channelStates();
             windows_ = session_->windows();
             activeWindow_ = session_->activeWindow();
             buffers_ = session_->buffers();
@@ -499,6 +531,7 @@ struct IrcClient::Impl {
     std::string nick_;
     std::string serverName_;
     std::vector<std::string> channels_;
+    std::map<std::string, irc::core::ChannelState> channelStates_;
     std::vector<irc::core::WindowInfo> windows_{defaultStatusWindow()};
     irc::core::WindowInfo activeWindow_ = defaultStatusWindow();
     std::map<std::string, irc::core::TextBuffer> buffers_;
@@ -549,6 +582,10 @@ bool IrcClient::waitForState(irc::core::ConnectionState target,
 }
 
 std::vector<std::string> IrcClient::channels() const { return impl_->channels(); }
+
+std::optional<irc::core::ChannelState> IrcClient::channelState(std::string_view channel) const {
+    return impl_->channelState(channel);
+}
 
 std::vector<irc::core::WindowInfo> IrcClient::windows() const { return impl_->windows(); }
 
