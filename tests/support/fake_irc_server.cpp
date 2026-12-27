@@ -2,6 +2,7 @@
 
 #include <array>
 #include <asio.hpp>
+#include <asio/ssl.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -9,7 +10,14 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <openssl/bio.h>
+#include <openssl/buffer.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -28,6 +36,101 @@ struct CloseSocket {};
 
 using OutboundOp = std::variant<std::string, CloseSocket>;
 using WorkGuard = asio::executor_work_guard<asio::io_context::executor_type>;
+using TcpSocket = asio::ip::tcp::socket;
+using TlsStream = asio::ssl::stream<TcpSocket>;
+using TransportStream = std::variant<TcpSocket, TlsStream>;
+
+struct EvpPkeyDeleter {
+    void operator()(EVP_PKEY *key) const { EVP_PKEY_free(key); }
+};
+
+struct X509Deleter {
+    void operator()(X509 *cert) const { X509_free(cert); }
+};
+
+struct X509ExtensionDeleter {
+    void operator()(X509_EXTENSION *ext) const { X509_EXTENSION_free(ext); }
+};
+
+struct BioDeleter {
+    void operator()(BIO *bio) const { BIO_free(bio); }
+};
+
+using EvpPkeyPtr = std::unique_ptr<EVP_PKEY, EvpPkeyDeleter>;
+using X509Ptr = std::unique_ptr<X509, X509Deleter>;
+using X509ExtensionPtr = std::unique_ptr<X509_EXTENSION, X509ExtensionDeleter>;
+using BioPtr = std::unique_ptr<BIO, BioDeleter>;
+
+struct GeneratedCert {
+    std::string certPem;
+    std::string keyPem;
+};
+
+void addCertExtension(X509 *cert, int nid, const std::string &value) {
+    X509V3_CTX ctx;
+    X509V3_set_ctx_nodb(&ctx);
+    X509V3_set_ctx(&ctx, cert, cert, nullptr, nullptr, /*flags=*/0);
+    X509ExtensionPtr ext(X509V3_EXT_conf_nid(nullptr, &ctx, nid, value.c_str()));
+    if (!ext || X509_add_ext(cert, ext.get(), /*loc=*/-1) != 1) {
+        throw std::runtime_error("Failed to add X509 extension");
+    }
+}
+
+void populateSelfSignedCert(X509 *cert, EVP_PKEY *key, const std::string &commonName) {
+    X509_set_version(cert, /*version=*/2);
+    ASN1_INTEGER_set(X509_get_serialNumber(cert), /*v=*/1);
+    X509_gmtime_adj(X509_getm_notBefore(cert), /*adj=*/-60);
+    X509_gmtime_adj(X509_getm_notAfter(cert), /*adj=*/3600);
+    X509_set_pubkey(cert, key);
+
+    X509_NAME *subject = X509_get_subject_name(cert);
+    X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC,
+                               reinterpret_cast<const unsigned char *>(commonName.c_str()),
+                               /*len=*/-1, /*loc=*/-1, /*set=*/0);
+    X509_set_issuer_name(cert, subject);
+
+    addCertExtension(cert, NID_basic_constraints, /*value=*/"critical,CA:TRUE");
+    addCertExtension(cert, NID_subject_alt_name, "IP:127.0.0.1,DNS:" + commonName);
+}
+
+std::string readBioToString(BIO *bio) {
+    BUF_MEM *mem = nullptr;
+    BIO_get_mem_ptr(bio, &mem);
+    if (mem == nullptr || mem->data == nullptr) {
+        return {};
+    }
+    return std::string(mem->data, mem->length);
+}
+
+std::string certToPem(X509 *cert) {
+    BioPtr bio(BIO_new(BIO_s_mem()));
+    if (!bio || PEM_write_bio_X509(bio.get(), cert) != 1) {
+        throw std::runtime_error("Failed to serialize X509 certificate");
+    }
+    return readBioToString(bio.get());
+}
+
+std::string keyToPem(EVP_PKEY *key) {
+    BioPtr bio(BIO_new(BIO_s_mem()));
+    if (!bio || PEM_write_bio_PrivateKey(bio.get(), key, nullptr, nullptr, /*klen=*/0, nullptr,
+                                         nullptr) != 1) {
+        throw std::runtime_error("Failed to serialize private key");
+    }
+    return readBioToString(bio.get());
+}
+
+GeneratedCert generateSelfSignedCert(const std::string &commonName) {
+    EvpPkeyPtr key(EVP_EC_gen("P-256"));
+    X509Ptr cert(X509_new());
+    if (!key || !cert) {
+        throw std::runtime_error("Failed to allocate OpenSSL key or certificate");
+    }
+    populateSelfSignedCert(cert.get(), key.get(), commonName);
+    if (X509_sign(cert.get(), key.get(), EVP_sha256()) == 0) {
+        throw std::runtime_error("Failed to sign X509 certificate");
+    }
+    return GeneratedCert{certToPem(cert.get()), keyToPem(key.get())};
+}
 
 std::string normalizeLine(std::string_view line) {
     if (line.ends_with("\r\n")) {
@@ -55,9 +158,12 @@ std::string toAsciiUpper(std::string_view text) {
 }
 
 struct FakeIrcServer::Impl {
-    explicit Impl(std::vector<ScriptStep> script)
+    Impl(std::vector<ScriptStep> script, FakeServerOptions options)
         : scriptDone_(script.empty()), script_(std::move(script)),
           workGuard_(asio::make_work_guard(io_)), acceptor_(io_) {
+        if (options.enableTls) {
+            configureServerTls(options);
+        }
         const asio::ip::tcp::endpoint endpoint(asio::ip::address_v4::loopback(), 0);
         acceptor_.open(endpoint.protocol());
         acceptor_.set_option(asio::ip::tcp::acceptor::reuse_address(true));
@@ -78,6 +184,8 @@ struct FakeIrcServer::Impl {
 
     [[nodiscard]] std::uint16_t port() const { return port_; }
 
+    [[nodiscard]] std::string certPem() const { return certPem_; }
+
     void sendLine(std::string_view line) {
         {
             std::lock_guard lock(mutex_);
@@ -87,7 +195,7 @@ struct FakeIrcServer::Impl {
         }
         std::string payload = normalizeLine(line);
         asio::post(io_, [this, payload = std::move(payload)]() mutable {
-            enqueueOutbound(/*op=*/std::move(payload));
+            enqueueOutbound(std::move(payload));
         });
     }
 
@@ -134,17 +242,57 @@ struct FakeIrcServer::Impl {
     }
 
   private:
-    void startAccept() {
-        acceptor_.async_accept([this](const asio::error_code &ec, asio::ip::tcp::socket peer) {
-            onAccept(ec, /*peer=*/std::move(peer));
-        });
+    void configureServerTls(const FakeServerOptions &options) {
+        const GeneratedCert generated = generateSelfSignedCert(options.commonName);
+        certPem_ = generated.certPem;
+        sslContext_.emplace(asio::ssl::context::tls_server);
+        sslContext_->set_options(asio::ssl::context::default_workarounds |
+                                 asio::ssl::context::no_sslv2 | asio::ssl::context::no_sslv3 |
+                                 asio::ssl::context::no_tlsv1 | asio::ssl::context::no_tlsv1_1 |
+                                 asio::ssl::context::single_dh_use);
+        sslContext_->use_certificate_chain(
+            asio::buffer(generated.certPem.data(), generated.certPem.size()));
+        sslContext_->use_private_key(asio::buffer(generated.keyPem.data(), generated.keyPem.size()),
+                                     asio::ssl::context::pem);
     }
 
-    void onAccept(const asio::error_code &ec, asio::ip::tcp::socket peer) {
+    void startAccept() {
+        acceptor_.async_accept(
+            [this](const asio::error_code &ec, TcpSocket peer) { onAccept(ec, std::move(peer)); });
+    }
+
+    void onAccept(const asio::error_code &ec, TcpSocket peer) {
         if (closing_ || ec) {
             return;
         }
-        socket_.emplace(std::move(peer));
+        if (sslContext_.has_value()) {
+            transport_.emplace(std::in_place_type<TlsStream>, std::move(peer), *sslContext_);
+            std::get<TlsStream>(*transport_)
+                .async_handshake(asio::ssl::stream_base::server,
+                                 [this](const asio::error_code &handshakeEc) {
+                                     onHandshakeComplete(handshakeEc);
+                                 });
+            return;
+        }
+        transport_.emplace(std::in_place_type<TcpSocket>, std::move(peer));
+        onClientReady();
+    }
+
+    void onHandshakeComplete(const asio::error_code &ec) {
+        if (closing_) {
+            return;
+        }
+        if (ec) {
+            closeClientSocket();
+            transport_.reset();
+            startAccept();
+            return;
+        }
+        onClientReady();
+    }
+
+    void onClientReady() {
+        clientReady_ = true;
         {
             std::lock_guard lock(mutex_);
             connected_ = true;
@@ -155,10 +303,16 @@ struct FakeIrcServer::Impl {
         startRead();
     }
 
-    [[nodiscard]] bool hasOpenSocket() const { return socket_.has_value() && socket_->is_open(); }
+    [[nodiscard]] bool hasOpenSocket() const {
+        if (!transport_.has_value()) {
+            return false;
+        }
+        return std::visit([](const auto &stream) { return stream.lowest_layer().is_open(); },
+                          *transport_);
+    }
 
     [[nodiscard]] bool canDrainOutbound() const {
-        return !closing_ && !writeInFlight_ && hasOpenSocket();
+        return !closing_ && clientReady_ && !writeInFlight_ && hasOpenSocket();
     }
 
     [[nodiscard]] bool isScriptComplete() const {
@@ -169,10 +323,15 @@ struct FakeIrcServer::Impl {
         if (closing_ || !hasOpenSocket()) {
             return;
         }
-        socket_->async_read_some(asio::buffer(readChunk_),
-                                 [this](const asio::error_code &ec, std::size_t bytesTransferred) {
-                                     onReadComplete(ec, bytesTransferred);
-                                 });
+        std::visit(
+            [this](auto &stream) {
+                stream.async_read_some(
+                    asio::buffer(readChunk_),
+                    [this](const asio::error_code &ec, std::size_t bytesTransferred) {
+                        onReadComplete(ec, bytesTransferred);
+                    });
+            },
+            *transport_);
     }
 
     void onReadComplete(const asio::error_code &ec, std::size_t bytesTransferred) {
@@ -201,7 +360,7 @@ struct FakeIrcServer::Impl {
             if (!line.empty() && line.back() == '\r') {
                 line.pop_back();
             }
-            handleIncomingLine(/*line=*/std::move(line));
+            handleIncomingLine(std::move(line));
         }
     }
 
@@ -227,7 +386,7 @@ struct FakeIrcServer::Impl {
             return false;
         }
         const auto parsed = irc::proto::parseMessage(line);
-        return parsed.has_value() && parsed->command == toAsciiUpper(/*text=*/expected->command);
+        return parsed.has_value() && parsed->command == toAsciiUpper(expected->command);
     }
 
     void advanceScript() {
@@ -244,9 +403,9 @@ struct FakeIrcServer::Impl {
 
     void executeOutboundStep(const ScriptStep &step) {
         if (const auto *sendLineStep = std::get_if<SendLine>(&step)) {
-            enqueueOutbound(/*op=*/normalizeLine(/*line=*/sendLineStep->line));
+            enqueueOutbound(/*op=*/normalizeLine(sendLineStep->line));
         } else if (const auto *sendRawStep = std::get_if<SendRaw>(&step)) {
-            enqueueOutbound(/*op=*/sendRawStep->bytes);
+            enqueueOutbound(sendRawStep->bytes);
         } else if (std::holds_alternative<CloseConnection>(step)) {
             enqueueOutbound(/*op=*/CloseSocket{});
         }
@@ -280,8 +439,13 @@ struct FakeIrcServer::Impl {
     void startWriteFront() {
         const auto &payload = std::get<std::string>(outboundQueue_.front());
         writeInFlight_ = true;
-        asio::async_write(*socket_, asio::buffer(payload.data(), payload.size()),
-                          [this](const asio::error_code &ec, std::size_t) { onWriteComplete(ec); });
+        std::visit(
+            [this, &payload](auto &stream) {
+                asio::async_write(
+                    stream, asio::buffer(payload.data(), payload.size()),
+                    [this](const asio::error_code &ec, std::size_t) { onWriteComplete(ec); });
+            },
+            *transport_);
     }
 
     void onWriteComplete(const asio::error_code &ec) {
@@ -317,11 +481,17 @@ struct FakeIrcServer::Impl {
     }
 
     void closeClientSocket() {
-        if (hasOpenSocket()) {
-            asio::error_code ignore;
-            socket_->shutdown(asio::ip::tcp::socket::shutdown_both, ignore);
-            socket_->close(ignore);
+        clientReady_ = false;
+        if (!hasOpenSocket()) {
+            return;
         }
+        std::visit(
+            [](auto &stream) {
+                asio::error_code ignore;
+                stream.lowest_layer().shutdown(asio::ip::tcp::socket::shutdown_both, ignore);
+                stream.lowest_layer().close(ignore);
+            },
+            *transport_);
     }
 
     void shutdownOnIoThread() {
@@ -330,7 +500,6 @@ struct FakeIrcServer::Impl {
         closeClientSocket();
         outboundQueue_.clear();
         workGuard_.reset();
-        io_.stop();
     }
 
     mutable std::mutex mutex_;
@@ -341,29 +510,37 @@ struct FakeIrcServer::Impl {
     bool stopped_ = false;
 
     std::uint16_t port_ = 0;
+    std::string certPem_;
     std::vector<ScriptStep> script_;
     std::size_t scriptIndex_ = 0;
     std::array<char, readChunkSize> readChunk_{};
     std::string readBuffer_;
     std::deque<OutboundOp> outboundQueue_;
+    bool clientReady_ = false;
     bool writeInFlight_ = false;
     bool closing_ = false;
 
     asio::io_context io_;
     std::optional<WorkGuard> workGuard_;
     asio::ip::tcp::acceptor acceptor_;
-    std::optional<asio::ip::tcp::socket> socket_;
+    std::optional<asio::ssl::context> sslContext_;
+    std::optional<TransportStream> transport_;
     std::thread worker_;
 };
 
 FakeIrcServer::FakeIrcServer(std::vector<ScriptStep> script)
-    : impl_(std::make_unique<Impl>(std::move(script))) {}
+    : FakeIrcServer(std::move(script), FakeServerOptions{}) {}
+
+FakeIrcServer::FakeIrcServer(std::vector<ScriptStep> script, FakeServerOptions options)
+    : impl_(std::make_unique<Impl>(std::move(script), std::move(options))) {}
 
 FakeIrcServer::~FakeIrcServer() { stop(); }
 
 std::string FakeIrcServer::host() const { return std::string(loopbackHost); }
 
 std::uint16_t FakeIrcServer::port() const { return impl_->port(); }
+
+std::string FakeIrcServer::certPem() const { return impl_->certPem(); }
 
 void FakeIrcServer::sendLine(std::string_view line) { impl_->sendLine(line); }
 

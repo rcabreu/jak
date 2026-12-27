@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <asio.hpp>
+#include <asio/ssl.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -14,12 +15,14 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <openssl/ssl.h>
 #include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace irc::app {
@@ -29,6 +32,9 @@ namespace {
 constexpr std::size_t readChunkSize = 4096;
 
 using WorkGuard = asio::executor_work_guard<asio::io_context::executor_type>;
+using TcpSocket = asio::ip::tcp::socket;
+using TlsStream = asio::ssl::stream<TcpSocket>;
+using TransportStream = std::variant<TcpSocket, TlsStream>;
 using CommandResult = std::expected<void, irc::core::CommandError>;
 using ActionStatus = std::expected<void, irc::core::ActionError>;
 
@@ -36,19 +42,81 @@ bool isValidIdentity(const irc::core::Identity &identity) {
     return !identity.nick.empty() && !identity.user.empty() && !identity.realName.empty();
 }
 
-bool isValidConfig(const ConnectConfig &config) {
-    return !config.host.empty() && config.port > 0 && isValidIdentity(config.identity);
+bool isValidSasl(const std::optional<irc::core::SaslCredentials> &sasl) {
+    return !sasl.has_value() || (!sasl->username.empty() && !sasl->password.empty());
 }
 
-std::optional<asio::ip::tcp::socket> connectTcpSocket(asio::io_context &ioContext,
-                                                      const std::string &host, std::uint16_t port) {
+bool isValidConfig(const ConnectConfig &config) {
+    return !config.host.empty() && config.port > 0 && isValidIdentity(config.identity) &&
+           isValidSasl(config.sasl);
+}
+
+bool configureTrustStore(asio::ssl::context &context, const TlsConfig &tls) {
+    asio::error_code error;
+    if (!tls.caCertPem.empty()) {
+        context.add_certificate_authority(asio::buffer(tls.caCertPem.data(), tls.caCertPem.size()),
+                                          error);
+        return !error;
+    }
+    if (!tls.caCertFile.empty()) {
+        context.load_verify_file(tls.caCertFile, error);
+        return !error;
+    }
+    if (tls.verifyPeer) {
+        context.set_default_verify_paths(error);
+        return !error;
+    }
+    return true;
+}
+
+std::expected<asio::ssl::context, ConnectError> buildTlsContext(const TlsConfig &tls) {
+    asio::ssl::context context(asio::ssl::context::tls_client);
+    asio::error_code error;
+    context.set_options(asio::ssl::context::default_workarounds | asio::ssl::context::no_sslv2 |
+                            asio::ssl::context::no_sslv3 | asio::ssl::context::no_tlsv1 |
+                            asio::ssl::context::no_tlsv1_1 | asio::ssl::context::single_dh_use,
+                        error);
+    if (error || !configureTrustStore(context, tls)) {
+        return std::unexpected(ConnectError::TlsConfigFailed);
+    }
+    return context;
+}
+
+bool isIpLiteral(std::string_view host) {
+    asio::error_code error;
+    (void)asio::ip::make_address(host, error);
+    return !error;
+}
+
+bool configureStreamVerification(TlsStream &stream, const std::string &sniHost, bool verifyPeer) {
+    asio::error_code error;
+    const auto mode = verifyPeer ? (asio::ssl::verify_peer | asio::ssl::verify_fail_if_no_peer_cert)
+                                 : asio::ssl::verify_none;
+    stream.set_verify_mode(mode, error);
+    if (error) {
+        return false;
+    }
+    if (verifyPeer) {
+        stream.set_verify_callback(asio::ssl::host_name_verification(sniHost), error);
+        if (error) {
+            return false;
+        }
+    }
+    if (isIpLiteral(sniHost)) {
+        return true;
+    }
+    return SSL_set_tlsext_host_name(stream.native_handle(), sniHost.c_str()) == 1;
+}
+
+std::optional<TcpSocket> connectTcpSocket(asio::io_context &ioContext, const std::string &host,
+                                          std::uint16_t port) {
     asio::error_code error;
     asio::ip::tcp::resolver resolver(ioContext);
     const auto endpoints = resolver.resolve(host, std::to_string(port), error);
     if (error) {
         return std::nullopt;
     }
-    asio::ip::tcp::socket socket(ioContext);
+    TcpSocket socket(ioContext);
     asio::connect(socket, endpoints, error);
     if (error) {
         return std::nullopt;
@@ -88,13 +156,13 @@ struct IrcClient::Impl {
         resetTransportState();
         publishState(irc::core::ConnectionState::Connecting);
 
-        auto socket = connectTcpSocket(ioContext_, config.host, config.port);
-        if (!socket.has_value()) {
-            publishState(irc::core::ConnectionState::Disconnected);
-            return std::unexpected(ConnectError::ConnectFailed);
+        const auto established = establishTransport(config);
+        if (!established.has_value()) {
+            publishDisconnectedReset();
+            return std::unexpected(established.error());
         }
 
-        startSession(std::move(*socket), std::move(config.identity));
+        startSession(std::move(config.identity), std::move(config.sasl), config.tls.enabled);
         return {};
     }
 
@@ -137,6 +205,16 @@ struct IrcClient::Impl {
     [[nodiscard]] irc::core::ConnectionState state() const {
         std::lock_guard lock(mutex_);
         return state_;
+    }
+
+    [[nodiscard]] irc::core::SaslState saslState() const {
+        std::lock_guard lock(mutex_);
+        return saslState_;
+    }
+
+    [[nodiscard]] bool isTls() const {
+        std::lock_guard lock(mutex_);
+        return isTls_;
     }
 
     [[nodiscard]] bool waitForState(irc::core::ConnectionState target,
@@ -335,7 +413,8 @@ struct IrcClient::Impl {
 
     void resetTransportState() {
         ioContext_.restart();
-        socket_.reset();
+        transport_.reset();
+        sslContext_.reset();
         workGuard_.reset();
         session_.reset();
         readBuffer_.clear();
@@ -345,14 +424,60 @@ struct IrcClient::Impl {
         disconnectAfterFlush_ = false;
     }
 
-    void startSession(asio::ip::tcp::socket socket, irc::core::Identity identity) {
-        socket_.emplace(std::move(socket));
-        session_.emplace(std::move(identity));
+    [[nodiscard]] std::expected<void, ConnectError>
+    establishTransport(const ConnectConfig &config) {
+        if (config.tls.enabled) {
+            auto context = buildTlsContext(config.tls);
+            if (!context.has_value()) {
+                return std::unexpected(context.error());
+            }
+            sslContext_.emplace(std::move(*context));
+        }
+
+        auto socket = connectTcpSocket(ioContext_, config.host, config.port);
+        if (!socket.has_value()) {
+            sslContext_.reset();
+            return std::unexpected(ConnectError::ConnectFailed);
+        }
+
+        if (!config.tls.enabled) {
+            transport_.emplace(std::in_place_type<TcpSocket>, std::move(*socket));
+            return {};
+        }
+
+        return performTlsHandshake(std::move(*socket), config.host, config.tls);
+    }
+
+    [[nodiscard]] std::expected<void, ConnectError>
+    performTlsHandshake(TcpSocket socket, const std::string &host, const TlsConfig &tls) {
+        transport_.emplace(std::in_place_type<TlsStream>, std::move(socket), *sslContext_);
+        auto &stream = std::get<TlsStream>(*transport_);
+        const std::string &sniHost = tls.serverName.empty() ? host : tls.serverName;
+        if (!configureStreamVerification(stream, sniHost, tls.verifyPeer)) {
+            transport_.reset();
+            sslContext_.reset();
+            return std::unexpected(ConnectError::TlsConfigFailed);
+        }
+        asio::error_code error;
+        stream.handshake(asio::ssl::stream_base::client, error);
+        if (error) {
+            closeTransport();
+            transport_.reset();
+            sslContext_.reset();
+            return std::unexpected(ConnectError::TlsHandshakeFailed);
+        }
+        return {};
+    }
+
+    void startSession(irc::core::Identity identity, std::optional<irc::core::SaslCredentials> sasl,
+                      bool tlsEnabled) {
+        session_.emplace(std::move(identity), std::move(sasl));
         workGuard_.emplace(asio::make_work_guard(ioContext_));
 
         {
             std::lock_guard lock(mutex_);
             stopped_ = false;
+            isTls_ = tlsEnabled;
         }
 
         const auto handshake = session_->onConnected();
@@ -371,6 +496,16 @@ struct IrcClient::Impl {
         stateCv_.notify_all();
     }
 
+    void publishDisconnectedReset() {
+        {
+            std::lock_guard lock(mutex_);
+            state_ = irc::core::ConnectionState::Disconnected;
+            saslState_ = irc::core::SaslState::Disabled;
+            isTls_ = false;
+        }
+        stateCv_.notify_all();
+    }
+
     void publishSnapshot() {
         if (!session_.has_value()) {
             publishState(irc::core::ConnectionState::Disconnected);
@@ -379,6 +514,7 @@ struct IrcClient::Impl {
         {
             std::lock_guard lock(mutex_);
             state_ = session_->state();
+            saslState_ = session_->saslState();
             nick_ = session_->identity().nick;
             serverName_ = session_->serverName();
             channels_ = session_->channels();
@@ -388,6 +524,14 @@ struct IrcClient::Impl {
             buffers_ = session_->buffers();
         }
         stateCv_.notify_all();
+    }
+
+    [[nodiscard]] bool hasOpenTransport() const {
+        if (!transport_.has_value()) {
+            return false;
+        }
+        return std::visit([](const auto &stream) { return stream.lowest_layer().is_open(); },
+                          *transport_);
     }
 
     [[nodiscard]] bool canSend() const {
@@ -407,14 +551,18 @@ struct IrcClient::Impl {
     }
 
     void drainOutbound() {
-        if (!canSend() || !socket_.has_value() || !socket_->is_open()) {
+        if (!canSend() || !hasOpenTransport()) {
             return;
         }
         writeInFlight_ = true;
         const std::string &payload = outboundQueue_.front();
-        asio::async_write(
-            *socket_, asio::buffer(payload.data(), payload.size()),
-            [this](const asio::error_code &error, std::size_t) { onWriteComplete(error); });
+        std::visit(
+            [this, &payload](auto &stream) {
+                asio::async_write(
+                    stream, asio::buffer(payload.data(), payload.size()),
+                    [this](const asio::error_code &error, std::size_t) { onWriteComplete(error); });
+            },
+            *transport_);
     }
 
     [[nodiscard]] bool shouldCloseAfterWrite(const asio::error_code &error) const {
@@ -437,13 +585,18 @@ struct IrcClient::Impl {
     }
 
     void startRead() {
-        if (closing_ || !socket_.has_value() || !socket_->is_open()) {
+        if (closing_ || !hasOpenTransport()) {
             return;
         }
-        socket_->async_read_some(asio::buffer(readChunk_), [this](const asio::error_code &error,
-                                                                  std::size_t bytesTransferred) {
-            onReadComplete(error, bytesTransferred);
-        });
+        std::visit(
+            [this](auto &stream) {
+                stream.async_read_some(
+                    asio::buffer(readChunk_),
+                    [this](const asio::error_code &error, std::size_t bytesTransferred) {
+                        onReadComplete(error, bytesTransferred);
+                    });
+            },
+            *transport_);
     }
 
     void onReadComplete(const asio::error_code &error, std::size_t bytesTransferred) {
@@ -494,7 +647,7 @@ struct IrcClient::Impl {
 
     void handleTransportClosed() {
         disconnectAfterFlush_ = false;
-        closeSocket();
+        closeTransport();
         if (!writeInFlight_) {
             outboundQueue_.clear();
         }
@@ -504,19 +657,23 @@ struct IrcClient::Impl {
         publishSnapshot();
     }
 
-    void closeSocket() {
-        if (!socket_.has_value() || !socket_->is_open()) {
+    void closeTransport() {
+        if (!hasOpenTransport()) {
             return;
         }
-        asio::error_code ignore;
-        socket_->shutdown(asio::ip::tcp::socket::shutdown_both, ignore);
-        socket_->close(ignore);
+        std::visit(
+            [](auto &stream) {
+                asio::error_code ignore;
+                stream.lowest_layer().shutdown(asio::ip::tcp::socket::shutdown_both, ignore);
+                stream.lowest_layer().close(ignore);
+            },
+            *transport_);
     }
 
     void shutdownOnIoThread() {
         closing_ = true;
         disconnectAfterFlush_ = false;
-        closeSocket();
+        closeTransport();
         if (session_.has_value()) {
             session_->onDisconnected();
         }
@@ -528,6 +685,8 @@ struct IrcClient::Impl {
     mutable std::mutex mutex_;
     mutable std::condition_variable stateCv_;
     irc::core::ConnectionState state_ = irc::core::ConnectionState::Disconnected;
+    irc::core::SaslState saslState_ = irc::core::SaslState::Disabled;
+    bool isTls_ = false;
     std::string nick_;
     std::string serverName_;
     std::vector<std::string> channels_;
@@ -547,7 +706,8 @@ struct IrcClient::Impl {
 
     asio::io_context ioContext_;
     std::optional<WorkGuard> workGuard_;
-    std::optional<asio::ip::tcp::socket> socket_;
+    std::optional<asio::ssl::context> sslContext_;
+    std::optional<TransportStream> transport_;
     std::thread worker_;
 };
 
@@ -575,6 +735,10 @@ std::expected<void, irc::core::ActionError> IrcClient::executeInput(std::string_
 }
 
 irc::core::ConnectionState IrcClient::state() const { return impl_->state(); }
+
+irc::core::SaslState IrcClient::saslState() const { return impl_->saslState(); }
+
+bool IrcClient::isTls() const { return impl_->isTls(); }
 
 bool IrcClient::waitForState(irc::core::ConnectionState target,
                              std::chrono::milliseconds timeout) const {

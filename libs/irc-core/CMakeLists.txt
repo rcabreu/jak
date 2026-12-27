@@ -2,6 +2,7 @@ add_library(irc-core STATIC
     src/buffer.cpp
     src/channel.cpp
     src/command.cpp
+    src/sasl.cpp
     src/session.cpp
     src/version.cpp
 )

@@ -1,5 +1,6 @@
 find_package(asio CONFIG REQUIRED)
 find_package(Catch2 3 CONFIG REQUIRED)
+find_package(OpenSSL REQUIRED)
 include(Catch)
 
 add_library(jak_fake_server STATIC
@@ -15,6 +16,8 @@ target_link_libraries(jak_fake_server
         irc-proto
     PRIVATE
         asio::asio
+        OpenSSL::SSL
+        OpenSSL::Crypto
         jak_options
 )
 

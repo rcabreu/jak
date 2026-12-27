@@ -4,6 +4,7 @@
 #include <expected>
 #include <irc/core/buffer.hpp>
 #include <irc/core/channel.hpp>
+#include <irc/core/sasl.hpp>
 #include <irc/proto/message.hpp>
 #include <map>
 #include <optional>
@@ -65,9 +66,10 @@ struct ActionResult {
 
 class Session {
   public:
-    explicit Session(Identity identity);
+    explicit Session(Identity identity, std::optional<SaslCredentials> sasl = std::nullopt);
 
     [[nodiscard]] ConnectionState state() const;
+    [[nodiscard]] SaslState saslState() const;
     [[nodiscard]] const Identity &identity() const;
     [[nodiscard]] const std::string &serverName() const;
     [[nodiscard]] bool isJoined(std::string_view channel) const;
@@ -106,6 +108,27 @@ class Session {
     };
 
     void resetWindows();
+    [[nodiscard]] std::optional<std::vector<irc::proto::Message>>
+    handleSaslEvent(const irc::proto::Message &message);
+    [[nodiscard]] std::vector<irc::proto::Message> handleCap(const irc::proto::Message &message);
+    void recordSaslAdvertisement(const std::vector<std::string> &params, std::size_t listIndex);
+    [[nodiscard]] std::vector<irc::proto::Message>
+    handleCapLs(const std::vector<std::string> &params, std::string_view sender);
+    [[nodiscard]] std::vector<irc::proto::Message>
+    handleCapAck(const std::vector<std::string> &params, std::string_view sender);
+    [[nodiscard]] std::vector<irc::proto::Message>
+    handleCapNak(const std::vector<std::string> &params, std::string_view sender);
+    [[nodiscard]] bool canSendSaslPayload(const irc::proto::Message &message) const;
+    [[nodiscard]] std::vector<irc::proto::Message>
+    handleAuthenticate(const irc::proto::Message &message);
+    [[nodiscard]] std::vector<irc::proto::Message>
+    handleSaslLoggedIn(const irc::proto::Message &message);
+    [[nodiscard]] std::vector<irc::proto::Message>
+    handleSaslSuccess(const irc::proto::Message &message);
+    [[nodiscard]] std::vector<irc::proto::Message>
+    handleSaslFailure(const irc::proto::Message &message);
+    [[nodiscard]] std::vector<irc::proto::Message>
+    handleSaslAlready(const irc::proto::Message &message);
     void handleSessionEvent(const irc::proto::Message &message);
     void handleWelcome(const irc::proto::Message &message);
     void applyWelcomeParams(const std::vector<std::string> &params);
@@ -156,6 +179,9 @@ class Session {
     executeNames(std::optional<std::string_view> channel);
 
     Identity identity_;
+    std::optional<SaslCredentials> sasl_;
+    SaslState saslState_ = SaslState::Disabled;
+    bool saslAdvertised_ = false;
     ConnectionState state_ = ConnectionState::Disconnected;
     std::string serverName_;
     std::vector<std::string> joinedChannels_;
