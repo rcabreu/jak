@@ -53,6 +53,7 @@ struct WindowInfo {
     std::size_t number = 1;
     std::string target;
     bool hasActivity = false;
+    std::size_t scrollOffset = 0;
     bool operator==(const WindowInfo &) const = default;
 };
 
@@ -66,10 +67,12 @@ struct ActionResult {
 
 class Session {
   public:
-    explicit Session(Identity identity, std::optional<SaslCredentials> sasl = std::nullopt);
+    explicit Session(Identity identity, std::optional<SaslCredentials> sasl = std::nullopt,
+                     std::size_t scrollbackLimit = TextBuffer::defaultMaxEntries);
 
     [[nodiscard]] ConnectionState state() const;
     [[nodiscard]] SaslState saslState() const;
+    [[nodiscard]] std::size_t scrollbackLimit() const;
     [[nodiscard]] const Identity &identity() const;
     [[nodiscard]] const std::string &serverName() const;
     [[nodiscard]] bool isJoined(std::string_view channel) const;
@@ -94,12 +97,16 @@ class Session {
     [[nodiscard]] std::expected<irc::proto::Message, CommandError>
     sendPrivmsg(std::string_view target, std::string_view text);
     [[nodiscard]] std::expected<void, ActionError> selectWindow(std::string_view selector);
+    void scrollUp(std::size_t lines);
+    void scrollDown(std::size_t lines);
+    void scrollToBottom();
     [[nodiscard]] std::expected<ActionResult, ActionError> executeInput(std::string_view input);
 
   private:
     struct WindowSlot {
         std::string target;
         bool hasActivity = false;
+        std::size_t scrollOffset = 0;
     };
 
     struct TrackedChannel {
@@ -180,6 +187,7 @@ class Session {
 
     Identity identity_;
     std::optional<SaslCredentials> sasl_;
+    std::size_t scrollbackLimit_ = TextBuffer::defaultMaxEntries;
     SaslState saslState_ = SaslState::Disabled;
     bool saslAdvertised_ = false;
     ConnectionState state_ = ConnectionState::Disconnected;

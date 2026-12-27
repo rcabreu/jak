@@ -278,14 +278,17 @@ std::string toAsciiLower(std::string_view value) {
     return result;
 }
 
-Session::Session(Identity identity, std::optional<SaslCredentials> sasl)
-    : identity_(std::move(identity)), sasl_(std::move(sasl)) {
+Session::Session(Identity identity, std::optional<SaslCredentials> sasl,
+                 std::size_t scrollbackLimit)
+    : identity_(std::move(identity)), sasl_(std::move(sasl)), scrollbackLimit_(scrollbackLimit) {
     resetWindows();
 }
 
 ConnectionState Session::state() const { return state_; }
 
 SaslState Session::saslState() const { return saslState_; }
+
+std::size_t Session::scrollbackLimit() const { return scrollbackLimit_; }
 
 const Identity &Session::identity() const { return identity_; }
 
@@ -329,15 +332,15 @@ std::vector<WindowInfo> Session::windows() const {
     std::vector<WindowInfo> result;
     result.reserve(windows_.size());
     for (std::size_t index = 0; index < windows_.size(); ++index) {
-        result.push_back(
-            WindowInfo{index + 1, windows_[index].target, windows_[index].hasActivity});
+        result.push_back(WindowInfo{index + 1, windows_[index].target, windows_[index].hasActivity,
+                                    windows_[index].scrollOffset});
     }
     return result;
 }
 
 WindowInfo Session::activeWindow() const {
     const WindowSlot &slot = windows_[activeWindowIndex_];
-    return WindowInfo{activeWindowIndex_ + 1, slot.target, slot.hasActivity};
+    return WindowInfo{activeWindowIndex_ + 1, slot.target, slot.hasActivity, slot.scrollOffset};
 }
 
 std::vector<irc::proto::Message> Session::onConnected() {
@@ -449,6 +452,25 @@ std::expected<void, ActionError> Session::selectWindow(std::string_view selector
     return {};
 }
 
+void Session::scrollUp(std::size_t lines) {
+    WindowSlot &slot = windows_[activeWindowIndex_];
+    const TextBuffer *buf = buffer(slot.target);
+    const std::size_t maxCount = buf != nullptr ? buf->entries().size() : 0;
+    if (slot.scrollOffset >= maxCount) {
+        slot.scrollOffset = maxCount;
+        return;
+    }
+    const std::size_t remaining = maxCount - slot.scrollOffset;
+    slot.scrollOffset += std::min(lines, remaining);
+}
+
+void Session::scrollDown(std::size_t lines) {
+    WindowSlot &slot = windows_[activeWindowIndex_];
+    slot.scrollOffset = lines >= slot.scrollOffset ? 0 : slot.scrollOffset - lines;
+}
+
+void Session::scrollToBottom() { windows_[activeWindowIndex_].scrollOffset = 0; }
+
 std::expected<ActionResult, ActionError> Session::executeInput(std::string_view input) {
     const auto parsed = parseUserCommand(input);
     if (!parsed.has_value()) {
@@ -475,7 +497,7 @@ std::expected<ActionResult, ActionError> Session::executeInput(std::string_view 
 }
 
 void Session::resetWindows() {
-    windows_ = {WindowSlot{std::string(statusTarget), false}};
+    windows_ = {WindowSlot{std::string(statusTarget), false, 0}};
     activeWindowIndex_ = 0;
 }
 
@@ -911,7 +933,7 @@ std::size_t Session::ensureWindow(std::string_view target) {
     if (const auto existing = findWindowIndex(target)) {
         return *existing;
     }
-    windows_.push_back(WindowSlot{std::string(target), false});
+    windows_.push_back(WindowSlot{std::string(target), false, 0});
     return windows_.size() - 1;
 }
 
@@ -940,7 +962,8 @@ void Session::removeWindow(std::string_view target) {
 }
 
 void Session::appendToBuffer(std::string_view target, BufferEntry entry) {
-    buffers_[toAsciiLower(target)].append(std::move(entry));
+    const auto [it, inserted] = buffers_.try_emplace(toAsciiLower(target), scrollbackLimit_);
+    it->second.append(std::move(entry));
 }
 
 std::string_view

@@ -1,5 +1,6 @@
 #include <irc/core/buffer.hpp>
 
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,7 +19,19 @@ std::string formatEntry(const BufferEntry &entry) {
     return "*** " + entry.text;
 }
 
-void TextBuffer::append(BufferEntry entry) { entries_.push_back(std::move(entry)); }
+TextBuffer::TextBuffer(std::size_t maxEntries) : maxEntries_(maxEntries) {}
+
+void TextBuffer::append(BufferEntry entry) {
+    entries_.push_back(std::move(entry));
+    trimToLimit();
+}
+
+std::size_t TextBuffer::maxEntries() const { return maxEntries_; }
+
+void TextBuffer::setMaxEntries(std::size_t maxEntries) {
+    maxEntries_ = maxEntries;
+    trimToLimit();
+}
 
 const std::vector<BufferEntry> &TextBuffer::entries() const { return entries_; }
 
@@ -29,6 +42,14 @@ std::vector<std::string> TextBuffer::formattedLines() const {
         lines.push_back(formatEntry(entry));
     }
     return lines;
+}
+
+void TextBuffer::trimToLimit() {
+    if (maxEntries_ == 0 || entries_.size() <= maxEntries_) {
+        return;
+    }
+    const auto excess = static_cast<std::ptrdiff_t>(entries_.size() - maxEntries_);
+    entries_.erase(entries_.begin(), entries_.begin() + excess);
 }
 
 }

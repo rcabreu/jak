@@ -124,7 +124,7 @@ std::optional<TcpSocket> connectTcpSocket(asio::io_context &ioContext, const std
     return socket;
 }
 
-irc::core::WindowInfo defaultStatusWindow() { return irc::core::WindowInfo{1, "status", false}; }
+irc::core::WindowInfo defaultStatusWindow() { return irc::core::WindowInfo{1, "status", false, 0}; }
 
 std::vector<std::string> formatChannelNicks(const std::vector<irc::core::ChannelMember> &members) {
     std::vector<std::string> nicks;
@@ -162,7 +162,8 @@ struct IrcClient::Impl {
             return std::unexpected(established.error());
         }
 
-        startSession(std::move(config.identity), std::move(config.sasl), config.tls.enabled);
+        startSession(std::move(config.identity), std::move(config.sasl), config.tls.enabled,
+                     config.scrollbackLimit, std::move(config.theme));
         return {};
     }
 
@@ -200,6 +201,23 @@ struct IrcClient::Impl {
             promise->set_value(executeInputOnIoThread(inputCopy));
         });
         return future.get();
+    }
+
+    void scrollUp(std::size_t lines) {
+        dispatchScroll([lines](irc::core::Session &session) { session.scrollUp(lines); });
+    }
+
+    void scrollDown(std::size_t lines) {
+        dispatchScroll([lines](irc::core::Session &session) { session.scrollDown(lines); });
+    }
+
+    void scrollToBottom() {
+        dispatchScroll([](irc::core::Session &session) { session.scrollToBottom(); });
+    }
+
+    void setTheme(irc::tui::Theme theme) {
+        std::lock_guard lock(mutex_);
+        theme_ = std::move(theme);
     }
 
     [[nodiscard]] irc::core::ConnectionState state() const {
@@ -277,6 +295,8 @@ struct IrcClient::Impl {
             std::move(topic),
             std::move(channelModes),
             std::move(nicks),
+            activeWindow_.scrollOffset,
+            theme_,
         };
     }
 
@@ -333,6 +353,23 @@ struct IrcClient::Impl {
     }
 
   private:
+    template <typename Fn> void dispatchScroll(Fn &&action) {
+        std::lock_guard lifecycleLock(lifecycleMutex_);
+        if (isStopped()) {
+            return;
+        }
+        auto promise = std::make_shared<std::promise<void>>();
+        auto future = promise->get_future();
+        asio::post(ioContext_, [this, promise, fn = std::forward<Fn>(action)]() mutable {
+            if (canExecuteSessionAction()) {
+                fn(*session_);
+                publishSnapshot();
+            }
+            promise->set_value();
+        });
+        future.get();
+    }
+
     template <typename Fn> [[nodiscard]] CommandResult dispatchCommand(Fn &&command) {
         std::lock_guard lifecycleLock(lifecycleMutex_);
         if (isStopped()) {
@@ -470,14 +507,15 @@ struct IrcClient::Impl {
     }
 
     void startSession(irc::core::Identity identity, std::optional<irc::core::SaslCredentials> sasl,
-                      bool tlsEnabled) {
-        session_.emplace(std::move(identity), std::move(sasl));
+                      bool tlsEnabled, std::size_t scrollbackLimit, irc::tui::Theme theme) {
+        session_.emplace(std::move(identity), std::move(sasl), scrollbackLimit);
         workGuard_.emplace(asio::make_work_guard(ioContext_));
 
         {
             std::lock_guard lock(mutex_);
             stopped_ = false;
             isTls_ = tlsEnabled;
+            theme_ = std::move(theme);
         }
 
         const auto handshake = session_->onConnected();
@@ -694,6 +732,7 @@ struct IrcClient::Impl {
     std::vector<irc::core::WindowInfo> windows_{defaultStatusWindow()};
     irc::core::WindowInfo activeWindow_ = defaultStatusWindow();
     std::map<std::string, irc::core::TextBuffer> buffers_;
+    irc::tui::Theme theme_ = irc::tui::defaultBitchxTheme();
     bool stopped_ = true;
 
     std::optional<irc::core::Session> session_;
@@ -733,6 +772,14 @@ std::expected<void, irc::core::CommandError> IrcClient::sendPrivmsg(std::string_
 std::expected<void, irc::core::ActionError> IrcClient::executeInput(std::string_view input) {
     return impl_->executeInput(input);
 }
+
+void IrcClient::scrollUp(std::size_t lines) { impl_->scrollUp(lines); }
+
+void IrcClient::scrollDown(std::size_t lines) { impl_->scrollDown(lines); }
+
+void IrcClient::scrollToBottom() { impl_->scrollToBottom(); }
+
+void IrcClient::setTheme(irc::tui::Theme theme) { impl_->setTheme(std::move(theme)); }
 
 irc::core::ConnectionState IrcClient::state() const { return impl_->state(); }
 

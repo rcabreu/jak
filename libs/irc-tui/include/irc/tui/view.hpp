@@ -6,6 +6,7 @@
 
 #include <irc/core/buffer.hpp>
 #include <irc/core/session.hpp>
+#include <irc/tui/theme.hpp>
 
 namespace irc::tui {
 
@@ -21,6 +22,8 @@ struct ViewState {
     std::string topic;
     std::string channelModes;
     std::vector<std::string> nicks;
+    std::size_t scrollOffset = 0;
+    Theme theme = defaultBitchxTheme();
 };
 
 struct ViewportSize {
