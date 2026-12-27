@@ -1,6 +1,7 @@
 #include <irc/tui/view.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -39,106 +40,153 @@ std::string_view connectionStateLabel(ConnectionState state) {
     return "disconnected";
 }
 
+ftxui::Color toFtxuiColor(ThemeColor color) {
+    static const std::array<std::pair<ThemeColor, ftxui::Color>, 16> palette{{
+        {ThemeColor::Black, ftxui::Color::Black},
+        {ThemeColor::Red, ftxui::Color::Red},
+        {ThemeColor::Green, ftxui::Color::Green},
+        {ThemeColor::Yellow, ftxui::Color::Yellow},
+        {ThemeColor::Blue, ftxui::Color::Blue},
+        {ThemeColor::Magenta, ftxui::Color::Magenta},
+        {ThemeColor::Cyan, ftxui::Color::Cyan},
+        {ThemeColor::GrayLight, ftxui::Color::GrayLight},
+        {ThemeColor::GrayDark, ftxui::Color::GrayDark},
+        {ThemeColor::RedLight, ftxui::Color::RedLight},
+        {ThemeColor::GreenLight, ftxui::Color::GreenLight},
+        {ThemeColor::YellowLight, ftxui::Color::YellowLight},
+        {ThemeColor::BlueLight, ftxui::Color::BlueLight},
+        {ThemeColor::MagentaLight, ftxui::Color::MagentaLight},
+        {ThemeColor::CyanLight, ftxui::Color::CyanLight},
+        {ThemeColor::White, ftxui::Color::White},
+    }};
+    for (const auto &[key, mapped] : palette) {
+        if (key == color) {
+            return mapped;
+        }
+    }
+    return ftxui::Color::White;
+}
+
+std::size_t clampedScrollOffset(std::size_t entryCount, int paneHeight, std::size_t scrollOffset) {
+    if (paneHeight <= 0) {
+        return 0;
+    }
+    const auto visibleCount = static_cast<std::size_t>(paneHeight);
+    const std::size_t shownCount = std::min(entryCount, visibleCount);
+    const std::size_t maxScroll = entryCount - shownCount;
+    return std::min(scrollOffset, maxScroll);
+}
+
 ftxui::Element singleLine(ftxui::Element element) {
     return std::move(element) | ftxui::xframe |
            ftxui::size(ftxui::HEIGHT, ftxui::EQUAL, /*value=*/1);
 }
 
-ftxui::Element renderEntryRow(const BufferEntry &entry) {
+ftxui::Element renderEntryRow(const BufferEntry &entry, const Theme &theme) {
+    const ftxui::Color accent = toFtxuiColor(theme.accent);
+    const ftxui::Color text = toFtxuiColor(theme.text);
+    const ftxui::Color systemText = toFtxuiColor(theme.systemText);
+    const ftxui::Color sender = toFtxuiColor(theme.sender);
+
     switch (entry.kind) {
     case EntryKind::Message:
         return singleLine(ftxui::hbox({
-            ftxui::text("<") | ftxui::color(ftxui::Color::Cyan),
-            ftxui::text(entry.sender) | ftxui::bold | ftxui::color(ftxui::Color::White),
-            ftxui::text(">") | ftxui::color(ftxui::Color::Cyan),
+            ftxui::text("<") | ftxui::color(accent),
+            ftxui::text(entry.sender) | ftxui::bold | ftxui::color(sender),
+            ftxui::text(">") | ftxui::color(accent),
             ftxui::text(" "),
-            ftxui::text(entry.text) | ftxui::color(ftxui::Color::White),
+            ftxui::text(entry.text) | ftxui::color(text),
             ftxui::filler(),
         }));
     case EntryKind::Join:
         return singleLine(ftxui::hbox({
-            ftxui::text("***") | ftxui::color(ftxui::Color::Cyan),
+            ftxui::text("***") | ftxui::color(accent),
             ftxui::text(" "),
-            ftxui::text(entry.sender) | ftxui::bold | ftxui::color(ftxui::Color::Cyan),
-            ftxui::text(" has joined ") | ftxui::color(ftxui::Color::GrayLight),
-            ftxui::text(entry.text) | ftxui::bold | ftxui::color(ftxui::Color::White),
+            ftxui::text(entry.sender) | ftxui::bold | ftxui::color(accent),
+            ftxui::text(" has joined ") | ftxui::color(systemText),
+            ftxui::text(entry.text) | ftxui::bold | ftxui::color(text),
             ftxui::filler(),
         }));
     case EntryKind::System:
         return singleLine(ftxui::hbox({
-            ftxui::text("***") | ftxui::color(ftxui::Color::Cyan),
+            ftxui::text("***") | ftxui::color(accent),
             ftxui::text(" "),
-            ftxui::text(entry.text) | ftxui::color(ftxui::Color::GrayLight),
+            ftxui::text(entry.text) | ftxui::color(systemText),
             ftxui::filler(),
         }));
     }
     return singleLine(ftxui::text(""));
 }
 
-ftxui::Element renderMessagePane(const std::vector<BufferEntry> &entries, int paneHeight) {
+ftxui::Element renderMessagePane(const std::vector<BufferEntry> &entries, int paneHeight,
+                                 std::size_t clampedScroll, const Theme &theme) {
     const auto visibleCount = static_cast<std::size_t>(paneHeight);
     const std::size_t shownCount = std::min(entries.size(), visibleCount);
     const std::size_t blankCount = visibleCount - shownCount;
-    const std::size_t startIndex = entries.size() - shownCount;
+    const std::size_t endIndex = entries.size() - clampedScroll;
+    const std::size_t startIndex = endIndex - shownCount;
 
     ftxui::Elements rows;
     rows.reserve(visibleCount);
     for (std::size_t i = 0; i < blankCount; ++i) {
         rows.push_back(singleLine(ftxui::text("")));
     }
-    for (std::size_t i = startIndex; i < entries.size(); ++i) {
-        rows.push_back(renderEntryRow(entries[i]));
+    for (std::size_t i = startIndex; i < endIndex; ++i) {
+        rows.push_back(renderEntryRow(entries[i], theme));
     }
-    return ftxui::vbox(std::move(rows)) | ftxui::bgcolor(ftxui::Color::Black);
+    return ftxui::vbox(std::move(rows)) | ftxui::bgcolor(toFtxuiColor(theme.background));
 }
 
 ftxui::Element renderTopicBar(const ViewState &state) {
     const std::string_view target = fallback(state.activeTarget, /*defaultValue=*/"status");
     return singleLine(ftxui::hbox({
                ftxui::text(std::string(target) + ":") | ftxui::bold |
-                   ftxui::color(ftxui::Color::Cyan),
+                   ftxui::color(toFtxuiColor(state.theme.accent)),
                ftxui::text(" "),
-               ftxui::text(state.topic) | ftxui::color(ftxui::Color::White),
+               ftxui::text(state.topic) | ftxui::color(toFtxuiColor(state.theme.barText)),
                ftxui::filler(),
            })) |
-           ftxui::bgcolor(ftxui::Color::Blue);
+           ftxui::bgcolor(toFtxuiColor(state.theme.barBackground));
 }
 
-ftxui::Element renderNickRow(const std::vector<std::string> &nicks, std::size_t index) {
+ftxui::Element renderNickRow(const std::vector<std::string> &nicks, std::size_t index,
+                             const Theme &theme) {
     if (index >= nicks.size()) {
         return singleLine(ftxui::hbox({
-            ftxui::text("|") | ftxui::color(ftxui::Color::Cyan),
+            ftxui::text("|") | ftxui::color(toFtxuiColor(theme.accent)),
             ftxui::filler(),
         }));
     }
     return singleLine(ftxui::hbox({
-        ftxui::text("|") | ftxui::color(ftxui::Color::Cyan),
+        ftxui::text("|") | ftxui::color(toFtxuiColor(theme.accent)),
         ftxui::text(" "),
-        ftxui::text(nicks[index]) | ftxui::color(ftxui::Color::White),
+        ftxui::text(nicks[index]) | ftxui::color(toFtxuiColor(theme.text)),
         ftxui::filler(),
     }));
 }
 
-ftxui::Element renderNicklistPane(const std::vector<std::string> &nicks, int paneHeight) {
+ftxui::Element renderNicklistPane(const std::vector<std::string> &nicks, int paneHeight,
+                                  const Theme &theme) {
     const auto visibleCount = static_cast<std::size_t>(paneHeight);
     ftxui::Elements rows;
     rows.reserve(visibleCount);
     for (std::size_t i = 0; i < visibleCount; ++i) {
-        rows.push_back(renderNickRow(nicks, i));
+        rows.push_back(renderNickRow(nicks, i, theme));
     }
-    return ftxui::vbox(std::move(rows)) | ftxui::bgcolor(ftxui::Color::Black) |
+    return ftxui::vbox(std::move(rows)) | ftxui::bgcolor(toFtxuiColor(theme.background)) |
            ftxui::size(ftxui::WIDTH, ftxui::EQUAL, nicklistWidth);
 }
 
-ftxui::Element renderMessageArea(const ViewState &state, int viewportWidth, int paneHeight) {
+ftxui::Element renderMessageArea(const ViewState &state, int viewportWidth, int paneHeight,
+                                 std::size_t clampedScroll) {
     if (state.nicks.empty() || viewportWidth < nicklistMinWidth) {
-        return renderMessagePane(state.entries, paneHeight);
+        return renderMessagePane(state.entries, paneHeight, clampedScroll, state.theme);
     }
     const int messageWidth = viewportWidth - nicklistWidth;
     return ftxui::hbox({
-        renderMessagePane(state.entries, paneHeight) |
+        renderMessagePane(state.entries, paneHeight, clampedScroll, state.theme) |
             ftxui::size(ftxui::WIDTH, ftxui::EQUAL, messageWidth),
-        renderNicklistPane(state.nicks, paneHeight),
+        renderNicklistPane(state.nicks, paneHeight, state.theme),
     });
 }
 
@@ -151,15 +199,17 @@ std::string formatWindowTarget(std::size_t windowNumber, std::string_view target
     return value;
 }
 
-ftxui::Element renderStatusSegment(std::string_view value) {
+ftxui::Element renderStatusSegment(std::string_view value, const Theme &theme) {
+    const ftxui::Color barAccent = toFtxuiColor(theme.barAccent);
+    const ftxui::Color barText = toFtxuiColor(theme.barText);
     return ftxui::hbox({
-        ftxui::text("[") | ftxui::color(ftxui::Color::CyanLight),
-        ftxui::text(value) | ftxui::bold | ftxui::color(ftxui::Color::White),
-        ftxui::text("]") | ftxui::color(ftxui::Color::CyanLight),
+        ftxui::text("[") | ftxui::color(barAccent),
+        ftxui::text(value) | ftxui::bold | ftxui::color(barText),
+        ftxui::text("]") | ftxui::color(barAccent),
     });
 }
 
-ftxui::Element renderStatusBar(const ViewState &state) {
+ftxui::Element renderStatusBar(const ViewState &state, std::size_t clampedScroll) {
     const std::string_view clock = fallback(state.clockText, /*defaultValue=*/"--:--");
     const std::string_view nick = fallback(state.nick, /*defaultValue=*/"none");
     const std::string_view target = fallback(state.activeTarget, /*defaultValue=*/"status");
@@ -169,32 +219,44 @@ ftxui::Element renderStatusBar(const ViewState &state) {
     const std::string windowTarget =
         formatWindowTarget(state.windowNumber, target, state.channelModes);
 
-    return singleLine(ftxui::hbox({
-               ftxui::text(clockSegment) | ftxui::bold | ftxui::color(ftxui::Color::CyanLight),
+    ftxui::Element mainSegments = ftxui::hbox({
+        ftxui::text(clockSegment) | ftxui::bold | ftxui::color(toFtxuiColor(state.theme.barAccent)),
+        ftxui::text(" "),
+        renderStatusSegment(nick, state.theme),
+        ftxui::text(" "),
+        renderStatusSegment(windowTarget, state.theme),
+        ftxui::text(" "),
+        renderStatusSegment(server, state.theme),
+        ftxui::text(" "),
+        renderStatusSegment(connState, state.theme),
+        ftxui::filler(),
+    });
+    if (clampedScroll == 0) {
+        return singleLine(std::move(mainSegments)) |
+               ftxui::bgcolor(toFtxuiColor(state.theme.barBackground));
+    }
+    return ftxui::hbox({
+               std::move(mainSegments) | ftxui::xframe | ftxui::flex,
                ftxui::text(" "),
-               renderStatusSegment(nick),
-               ftxui::text(" "),
-               renderStatusSegment(windowTarget),
-               ftxui::text(" "),
-               renderStatusSegment(server),
-               ftxui::text(" "),
-               renderStatusSegment(connState),
-               ftxui::filler(),
-           })) |
-           ftxui::bgcolor(ftxui::Color::Blue);
+               renderStatusSegment("+" + std::to_string(clampedScroll), state.theme),
+           }) |
+           ftxui::size(ftxui::HEIGHT, ftxui::EQUAL, /*value=*/1) |
+           ftxui::bgcolor(toFtxuiColor(state.theme.barBackground));
 }
 
 ftxui::Element renderInputBar(const ViewState &state) {
     const std::string_view target = fallback(state.activeTarget, /*defaultValue=*/"status");
+    const ftxui::Color inputAccent = toFtxuiColor(state.theme.inputAccent);
+    const ftxui::Color inputText = toFtxuiColor(state.theme.inputText);
     return singleLine(ftxui::hbox({
-               ftxui::text("[") | ftxui::color(ftxui::Color::CyanLight),
-               ftxui::text(target) | ftxui::bold | ftxui::color(ftxui::Color::White),
-               ftxui::text("]") | ftxui::color(ftxui::Color::CyanLight),
+               ftxui::text("[") | ftxui::color(inputAccent),
+               ftxui::text(target) | ftxui::bold | ftxui::color(inputText),
+               ftxui::text("]") | ftxui::color(inputAccent),
                ftxui::text(" "),
-               ftxui::text(state.inputText) | ftxui::color(ftxui::Color::White),
+               ftxui::text(state.inputText) | ftxui::color(inputText),
                ftxui::filler(),
            })) |
-           ftxui::bgcolor(ftxui::Color::Black);
+           ftxui::bgcolor(toFtxuiColor(state.theme.inputBackground));
 }
 
 ftxui::Element buildDocument(const ViewState &state, ViewportSize viewport) {
@@ -203,21 +265,27 @@ ftxui::Element buildDocument(const ViewState &state, ViewportSize viewport) {
     }
     if (viewport.height == 2) {
         return ftxui::vbox({
-            renderStatusBar(state),
+            renderStatusBar(state, /*clampedScroll=*/0),
             renderInputBar(state),
         });
     }
     if (!state.topic.empty() && viewport.height >= 4) {
+        const int paneHeight = viewport.height - 3;
+        const std::size_t clampedScroll =
+            clampedScrollOffset(state.entries.size(), paneHeight, state.scrollOffset);
         return ftxui::vbox({
             renderTopicBar(state),
-            renderMessageArea(state, viewport.width, viewport.height - 3),
-            renderStatusBar(state),
+            renderMessageArea(state, viewport.width, paneHeight, clampedScroll),
+            renderStatusBar(state, clampedScroll),
             renderInputBar(state),
         });
     }
+    const int paneHeight = viewport.height - 2;
+    const std::size_t clampedScroll =
+        clampedScrollOffset(state.entries.size(), paneHeight, state.scrollOffset);
     return ftxui::vbox({
-        renderMessageArea(state, viewport.width, viewport.height - 2),
-        renderStatusBar(state),
+        renderMessageArea(state, viewport.width, paneHeight, clampedScroll),
+        renderStatusBar(state, clampedScroll),
         renderInputBar(state),
     });
 }

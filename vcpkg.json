@@ -5,6 +5,7 @@
         "asio",
         "catch2",
         "ftxui",
-        "openssl"
+        "openssl",
+        "tomlplusplus"
     ]
 }

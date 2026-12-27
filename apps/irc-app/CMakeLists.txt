@@ -1,8 +1,10 @@
 find_package(asio CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
+find_package(tomlplusplus CONFIG REQUIRED)
 
 add_library(irc-app-lib STATIC
     src/client.cpp
+    src/config.cpp
 )
 
 target_include_directories(irc-app-lib PUBLIC
@@ -18,6 +20,7 @@ target_link_libraries(irc-app-lib
         asio::asio
         OpenSSL::SSL
         OpenSSL::Crypto
+        tomlplusplus::tomlplusplus
         jak_options
 )
 

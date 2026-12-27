@@ -9,6 +9,7 @@
 #include <irc/core/command.hpp>
 #include <irc/core/sasl.hpp>
 #include <irc/core/session.hpp>
+#include <irc/tui/theme.hpp>
 #include <irc/tui/view.hpp>
 #include <memory>
 #include <optional>
@@ -33,6 +34,8 @@ struct ConnectConfig {
     irc::core::Identity identity;
     TlsConfig tls{};
     std::optional<irc::core::SaslCredentials> sasl = std::nullopt;
+    std::size_t scrollbackLimit = irc::core::TextBuffer::defaultMaxEntries;
+    irc::tui::Theme theme = irc::tui::defaultBitchxTheme();
 };
 
 enum class ConnectError {
@@ -59,6 +62,10 @@ class IrcClient {
     [[nodiscard]] std::expected<void, irc::core::CommandError> sendPrivmsg(std::string_view target,
                                                                            std::string_view text);
     [[nodiscard]] std::expected<void, irc::core::ActionError> executeInput(std::string_view input);
+    void scrollUp(std::size_t lines);
+    void scrollDown(std::size_t lines);
+    void scrollToBottom();
+    void setTheme(irc::tui::Theme theme);
 
     [[nodiscard]] irc::core::ConnectionState state() const;
     [[nodiscard]] irc::core::SaslState saslState() const;
