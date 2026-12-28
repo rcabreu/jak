@@ -3,7 +3,7 @@
 ## Current
 
 - **Last completed slice.** `013-whois` via PR #14, merged at `7ac8a2c` on 2026-12-28.
-- **Next slice.** `014-text-copy` from `slices/BACKLOG.md` (followed by `015-nicklist-and-scroll` and `016-mention-alert`).
+- **Next slice.** `014-text-copy` from `slices/BACKLOG.md` (followed by `015-nicklist-scroll` and `016-mention-alert`).
 
 ## Completed slices
 

@@ -22,8 +22,8 @@
     numerics (311, 312, 313, 317, 318, 319, 330, 671) in the active window.
 14. 014-text-copy: allow copying text from the terminal screen (disable FTXUI
     mouse capture so native terminal selection works, plus keyboard copy).
-15. 015-nicklist-and-scroll: add scrollable channel user list (nicklist offset
-    and keybindings) and refine channel message scrollback navigation.
+15. 015-nicklist-scroll: add scrollable channel user list (nicklist offset and
+    keybindings).
 16. 016-mention-alert: detect explicit nickname mentions and display a 5-second
     orange highlight of the pinged channel on the status bar (first-wins lock
     across overlapping pings).
