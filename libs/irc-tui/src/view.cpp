@@ -158,29 +158,62 @@ ftxui::Element renderTopicBar(const ViewState &state) {
            ftxui::bgcolor(toFtxuiColor(state.theme.barBackground));
 }
 
+std::size_t clampedNicklistOffset(std::size_t nickCount, int paneHeight,
+                                  std::size_t nicklistOffset) {
+    if (paneHeight <= 0) {
+        return 0;
+    }
+    const auto visibleCount = static_cast<std::size_t>(paneHeight);
+    if (nickCount <= visibleCount) {
+        return 0;
+    }
+    const std::size_t maxOffset = nickCount - visibleCount;
+    return std::min(nicklistOffset, maxOffset);
+}
+
+char nickScrollIndicator(std::size_t row, std::size_t visibleCount, bool hasAbove, bool hasBelow) {
+    if (row == 0 && hasAbove) {
+        return '^';
+    }
+    if (row + 1 == visibleCount && hasBelow) {
+        return 'v';
+    }
+    return '\0';
+}
+
 ftxui::Element renderNickRow(const std::vector<std::string> &nicks, std::size_t index,
-                             const Theme &theme) {
+                             char scrollIndicator, const Theme &theme) {
+    const ftxui::Color accent = toFtxuiColor(theme.accent);
     if (index >= nicks.size()) {
         return singleLine(ftxui::hbox({
-            ftxui::text("|") | ftxui::color(toFtxuiColor(theme.accent)),
+            ftxui::text("|") | ftxui::color(accent),
             ftxui::filler(),
         }));
     }
-    return singleLine(ftxui::hbox({
-        ftxui::text("|") | ftxui::color(toFtxuiColor(theme.accent)),
+    ftxui::Elements parts{
+        ftxui::text("|") | ftxui::color(accent),
         ftxui::text(" "),
-        ftxui::text(nicks[index]) | ftxui::color(toFtxuiColor(theme.text)),
-        ftxui::filler(),
-    }));
+        ftxui::text(nicks[index]) | ftxui::color(toFtxuiColor(theme.text)) | ftxui::xframe |
+            ftxui::flex,
+    };
+    if (scrollIndicator != '\0') {
+        parts.push_back(ftxui::text(std::string(/*count=*/1, scrollIndicator)) | ftxui::bold |
+                        ftxui::color(accent));
+    }
+    return ftxui::hbox(std::move(parts)) | ftxui::size(ftxui::HEIGHT, ftxui::EQUAL, /*value=*/1);
 }
 
 ftxui::Element renderNicklistPane(const std::vector<std::string> &nicks, int paneHeight,
-                                  const Theme &theme) {
+                                  std::size_t nicklistOffset, const Theme &theme) {
     const auto visibleCount = static_cast<std::size_t>(paneHeight);
+    const std::size_t offset = clampedNicklistOffset(nicks.size(), paneHeight, nicklistOffset);
+    const bool hasAbove = offset > 0;
+    const bool hasBelow = offset + visibleCount < nicks.size();
     ftxui::Elements rows;
     rows.reserve(visibleCount);
     for (std::size_t i = 0; i < visibleCount; ++i) {
-        rows.push_back(renderNickRow(nicks, i, theme));
+        const char indicator = nickScrollIndicator(i, visibleCount, hasAbove, hasBelow);
+        rows.push_back(renderNickRow(nicks, offset + i, indicator, theme));
     }
     return ftxui::vbox(std::move(rows)) | ftxui::bgcolor(toFtxuiColor(theme.background)) |
            ftxui::size(ftxui::WIDTH, ftxui::EQUAL, nicklistWidth);
@@ -195,7 +228,7 @@ ftxui::Element renderMessageArea(const ViewState &state, int viewportWidth, int 
     return ftxui::hbox({
         renderMessagePane(state.entries, paneHeight, clampedScroll, state.theme) |
             ftxui::size(ftxui::WIDTH, ftxui::EQUAL, messageWidth),
-        renderNicklistPane(state.nicks, paneHeight, state.theme),
+        renderNicklistPane(state.nicks, paneHeight, state.nicklistOffset, state.theme),
     });
 }
 

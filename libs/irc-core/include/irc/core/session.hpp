@@ -55,6 +55,7 @@ struct WindowInfo {
     std::string target;
     bool hasActivity = false;
     std::size_t scrollOffset = 0;
+    std::size_t nicklistOffset = 0;
     bool operator==(const WindowInfo &) const = default;
 };
 
@@ -113,6 +114,9 @@ class Session {
     void scrollUp(std::size_t lines);
     void scrollDown(std::size_t lines);
     void scrollToBottom();
+    void scrollNicklistUp(std::size_t lines);
+    void scrollNicklistDown(std::size_t lines);
+    void resetNicklistScroll();
     [[nodiscard]] std::expected<ActionResult, ActionError> executeInput(std::string_view input);
 
   private:
@@ -120,6 +124,7 @@ class Session {
         std::string target;
         bool hasActivity = false;
         std::size_t scrollOffset = 0;
+        std::size_t nicklistOffset = 0;
     };
 
     struct TrackedChannel {
@@ -127,6 +132,7 @@ class Session {
         bool receivingNames = false;
     };
 
+    [[nodiscard]] std::size_t activeNicklistMaxOffset() const;
     void resetWindows();
     [[nodiscard]] std::optional<std::vector<irc::proto::Message>>
     handleSaslEvent(const irc::proto::Message &message);

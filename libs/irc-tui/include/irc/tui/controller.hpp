@@ -20,6 +20,8 @@ enum class KeyKind {
     Enter,
     PageUp,
     PageDown,
+    CtrlU,
+    CtrlD,
     CtrlN,
     CtrlP,
     CtrlC,
@@ -40,6 +42,8 @@ enum class UiActionKind {
     ScrollUp,
     ScrollDown,
     ScrollToBottom,
+    ScrollNicklistUp,
+    ScrollNicklistDown,
     SelectWindow,
     NextWindow,
     PrevWindow,
@@ -56,6 +60,7 @@ struct UiAction {
 class InputController {
   public:
     static constexpr std::size_t defaultScrollStep = 10;
+    static constexpr std::size_t defaultNicklistScrollStep = 5;
 
     [[nodiscard]] UiAction handleKey(const KeyEvent &event,
                                      const std::vector<std::string> &nicks = {});

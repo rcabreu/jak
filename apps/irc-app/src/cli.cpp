@@ -369,6 +369,12 @@ bool dispatchScrollAction(IrcClient &client, const irc::tui::UiAction &action) {
     case irc::tui::UiActionKind::ScrollToBottom:
         client.scrollToBottom();
         return true;
+    case irc::tui::UiActionKind::ScrollNicklistUp:
+        client.scrollNicklistUp(action.amount);
+        return true;
+    case irc::tui::UiActionKind::ScrollNicklistDown:
+        client.scrollNicklistDown(action.amount);
+        return true;
     default:
         return false;
     }
@@ -455,6 +461,7 @@ std::string cliUsageText() {
            "\n"
            "Keybindings:\n"
            "  PageUp / PageDown         Scroll active window up or down\n"
+           "  Ctrl+U / Ctrl+D           Scroll channel user list up or down\n"
            "  Ctrl+N / Ctrl+P           Switch to next or previous window\n"
            "  Alt+1..9                  Select window by number\n"
            "  Up / Down                 Navigate input history\n"
