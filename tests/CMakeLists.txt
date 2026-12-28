@@ -37,6 +37,7 @@ add_executable(jak_tests
     status_diagnostics_test.cpp
     whois_test.cpp
     text_copy_test.cpp
+    nicklist_scroll_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE

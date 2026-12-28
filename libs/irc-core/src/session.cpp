@@ -461,14 +461,15 @@ std::vector<WindowInfo> Session::windows() const {
     result.reserve(windows_.size());
     for (std::size_t index = 0; index < windows_.size(); ++index) {
         result.push_back(WindowInfo{index + 1, windows_[index].target, windows_[index].hasActivity,
-                                    windows_[index].scrollOffset});
+                                    windows_[index].scrollOffset, windows_[index].nicklistOffset});
     }
     return result;
 }
 
 WindowInfo Session::activeWindow() const {
     const WindowSlot &slot = windows_[activeWindowIndex_];
-    return WindowInfo{activeWindowIndex_ + 1, slot.target, slot.hasActivity, slot.scrollOffset};
+    return WindowInfo{activeWindowIndex_ + 1, slot.target, slot.hasActivity, slot.scrollOffset,
+                      slot.nicklistOffset};
 }
 
 std::vector<irc::proto::Message> Session::onConnected() {
@@ -668,6 +669,25 @@ void Session::scrollDown(std::size_t lines) {
 
 void Session::scrollToBottom() { windows_[activeWindowIndex_].scrollOffset = 0; }
 
+void Session::scrollNicklistUp(std::size_t lines) {
+    WindowSlot &slot = windows_[activeWindowIndex_];
+    const std::size_t current = std::min(slot.nicklistOffset, activeNicklistMaxOffset());
+    slot.nicklistOffset = lines >= current ? 0 : current - lines;
+}
+
+void Session::scrollNicklistDown(std::size_t lines) {
+    WindowSlot &slot = windows_[activeWindowIndex_];
+    const std::size_t maxOffset = activeNicklistMaxOffset();
+    if (slot.nicklistOffset >= maxOffset) {
+        slot.nicklistOffset = maxOffset;
+        return;
+    }
+    const std::size_t remaining = maxOffset - slot.nicklistOffset;
+    slot.nicklistOffset += std::min(lines, remaining);
+}
+
+void Session::resetNicklistScroll() { windows_[activeWindowIndex_].nicklistOffset = 0; }
+
 std::expected<ActionResult, ActionError> Session::executeInput(std::string_view input) {
     const auto parsed = parseUserCommand(input);
     if (!parsed.has_value()) {
@@ -703,8 +723,17 @@ std::expected<ActionResult, ActionError> Session::executeInput(std::string_view 
         *parsed);
 }
 
+std::size_t Session::activeNicklistMaxOffset() const {
+    const auto found = channels_.find(toAsciiLower(windows_[activeWindowIndex_].target));
+    if (found == channels_.end()) {
+        return 0;
+    }
+    const std::size_t memberCount = found->second.channel.snapshot().members.size();
+    return memberCount > 0 ? memberCount - 1 : 0;
+}
+
 void Session::resetWindows() {
-    windows_ = {WindowSlot{std::string(statusTarget), false, 0}};
+    windows_ = {WindowSlot{std::string(statusTarget), false, 0, 0}};
     activeWindowIndex_ = 0;
 }
 
@@ -1303,7 +1332,7 @@ std::size_t Session::ensureWindow(std::string_view target) {
     if (const auto existing = findWindowIndex(target)) {
         return *existing;
     }
-    windows_.push_back(WindowSlot{std::string(target), false, 0});
+    windows_.push_back(WindowSlot{std::string(target), false, 0, 0});
     return windows_.size() - 1;
 }
 

@@ -29,7 +29,7 @@ bool isPrintableAscii(char chr) {
 bool isDigit1To9(char chr) { return chr >= '1' && chr <= '9'; }
 
 std::optional<KeyEvent> translateSpecialEvent(const ftxui::Event &event) {
-    static const std::array<std::pair<ftxui::Event, KeyKind>, 15> table{{
+    static const std::array<std::pair<ftxui::Event, KeyKind>, 17> table{{
         {ftxui::Event::Backspace, KeyKind::Backspace},
         {ftxui::Event::Delete, KeyKind::Delete},
         {ftxui::Event::ArrowLeft, KeyKind::Left},
@@ -41,6 +41,8 @@ std::optional<KeyEvent> translateSpecialEvent(const ftxui::Event &event) {
         {ftxui::Event::Return, KeyKind::Enter},
         {ftxui::Event::PageUp, KeyKind::PageUp},
         {ftxui::Event::PageDown, KeyKind::PageDown},
+        {ftxui::Event::CtrlU, KeyKind::CtrlU},
+        {ftxui::Event::CtrlD, KeyKind::CtrlD},
         {ftxui::Event::Tab, KeyKind::Tab},
         {ftxui::Event::CtrlN, KeyKind::CtrlN},
         {ftxui::Event::CtrlP, KeyKind::CtrlP},

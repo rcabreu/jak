@@ -125,7 +125,9 @@ std::optional<TcpSocket> connectTcpSocket(asio::io_context &ioContext, const std
     return socket;
 }
 
-irc::core::WindowInfo defaultStatusWindow() { return irc::core::WindowInfo{1, "status", false, 0}; }
+irc::core::WindowInfo defaultStatusWindow() {
+    return irc::core::WindowInfo{1, "status", false, 0, 0};
+}
 
 std::vector<std::string> formatChannelNicks(const std::vector<irc::core::ChannelMember> &members) {
     std::vector<std::string> nicks;
@@ -241,6 +243,18 @@ struct IrcClient::Impl {
         dispatchScroll([](irc::core::Session &session) { session.scrollToBottom(); });
     }
 
+    void scrollNicklistUp(std::size_t lines) {
+        dispatchScroll([lines](irc::core::Session &session) { session.scrollNicklistUp(lines); });
+    }
+
+    void scrollNicklistDown(std::size_t lines) {
+        dispatchScroll([lines](irc::core::Session &session) { session.scrollNicklistDown(lines); });
+    }
+
+    void resetNicklistScroll() {
+        dispatchScroll([](irc::core::Session &session) { session.resetNicklistScroll(); });
+    }
+
     void setTheme(irc::tui::Theme theme) {
         std::lock_guard lock(mutex_);
         theme_ = std::move(theme);
@@ -332,6 +346,7 @@ struct IrcClient::Impl {
             std::move(channelModes),
             std::move(nicks),
             activeWindow_.scrollOffset,
+            activeWindow_.nicklistOffset,
             theme_,
         };
     }
@@ -903,6 +918,12 @@ void IrcClient::scrollUp(std::size_t lines) { impl_->scrollUp(lines); }
 void IrcClient::scrollDown(std::size_t lines) { impl_->scrollDown(lines); }
 
 void IrcClient::scrollToBottom() { impl_->scrollToBottom(); }
+
+void IrcClient::scrollNicklistUp(std::size_t lines) { impl_->scrollNicklistUp(lines); }
+
+void IrcClient::scrollNicklistDown(std::size_t lines) { impl_->scrollNicklistDown(lines); }
+
+void IrcClient::resetNicklistScroll() { impl_->resetNicklistScroll(); }
 
 void IrcClient::setTheme(irc::tui::Theme theme) { impl_->setTheme(std::move(theme)); }
 

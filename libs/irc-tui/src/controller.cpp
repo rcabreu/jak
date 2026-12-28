@@ -61,9 +61,13 @@ struct FixedActionEntry {
 };
 
 std::optional<UiAction> lookupFixedAction(KeyKind kind) {
-    constexpr std::array<FixedActionEntry, 5> table{{
+    constexpr std::array<FixedActionEntry, 7> table{{
         {KeyKind::PageUp, UiActionKind::ScrollUp, InputController::defaultScrollStep},
         {KeyKind::PageDown, UiActionKind::ScrollDown, InputController::defaultScrollStep},
+        {KeyKind::CtrlU, UiActionKind::ScrollNicklistUp,
+         InputController::defaultNicklistScrollStep},
+        {KeyKind::CtrlD, UiActionKind::ScrollNicklistDown,
+         InputController::defaultNicklistScrollStep},
         {KeyKind::CtrlN, UiActionKind::NextWindow, 0},
         {KeyKind::CtrlP, UiActionKind::PrevWindow, 0},
         {KeyKind::CtrlC, UiActionKind::Quit, 0},

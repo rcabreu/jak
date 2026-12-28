@@ -68,6 +68,9 @@ class IrcClient {
     void scrollUp(std::size_t lines);
     void scrollDown(std::size_t lines);
     void scrollToBottom();
+    void scrollNicklistUp(std::size_t lines);
+    void scrollNicklistDown(std::size_t lines);
+    void resetNicklistScroll();
     void setTheme(irc::tui::Theme theme);
     void setOnUpdate(std::function<void()> callback);
 
