@@ -39,6 +39,7 @@ add_executable(jak_tests
     text_copy_test.cpp
     nicklist_scroll_test.cpp
     mention_alert_test.cpp
+    connection_liveness_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE
