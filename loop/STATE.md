@@ -2,8 +2,8 @@
 
 ## Current
 
-- **Last completed slice.** `015-nicklist-scroll` via PR #16, merged at `1639b5c` on 2026-12-28.
-- **Next slice.** `016-mention-alert` from `slices/BACKLOG.md`.
+- **Last completed slice.** `016-mention-alert` via PR #17, merged at `ed39ce6` on 2026-12-28.
+- **Next slice.** None queued in `slices/BACKLOG.md` (slices `000` through `016` complete).
 
 ## Completed slices
 
@@ -25,3 +25,4 @@
 | `013-whois` | #14 | `7ac8a2c` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 66/66 tests and 49 `[whois]` assertions passed |
 | `014-text-copy` | #15 | `0824728` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 69/69 tests and 38 `[copy]` assertions passed |
 | `015-nicklist-scroll` | #16 | `1639b5c` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 73/73 tests and 65 `[nicklist-scroll]` assertions passed |
+| `016-mention-alert` | #17 | `ed39ce6` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 78/78 tests and 64 `[mention-alert]` assertions passed |
