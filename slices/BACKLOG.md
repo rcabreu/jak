@@ -27,6 +27,10 @@
 16. 016-mention-alert: detect explicit nickname mentions and display a 5-second
     orange highlight of the pinged channel on the status bar (first-wins lock
     across overlapping pings).
+17. 017-connection-liveness: enable OS TCP keepalive, add a pure client
+    PING/PONG liveness watchdog, close transport immediately on server ERROR,
+    surface disconnect/ERROR notices in the active window, and highlight
+    [disconnected] in red on the status bar.
 
 Each slice gets its own file before work starts: goal, observable
 acceptance criteria, the tests that prove it, files it may touch,
