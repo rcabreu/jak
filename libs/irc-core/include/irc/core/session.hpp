@@ -107,6 +107,8 @@ class Session {
     sendAction(std::string_view target, std::string_view text);
     [[nodiscard]] std::expected<irc::proto::Message, CommandError>
     sendCtcp(std::string_view target, std::string_view command, std::string_view params = "") const;
+    [[nodiscard]] std::expected<irc::proto::Message, CommandError>
+    whois(std::string_view nick, std::optional<std::string_view> server = std::nullopt) const;
     [[nodiscard]] std::expected<void, ActionError> selectWindow(std::string_view selector);
     void scrollUp(std::size_t lines);
     void scrollDown(std::size_t lines);
@@ -164,6 +166,14 @@ class Session {
     void handleError(const irc::proto::Message &message);
     void handleNumericFallback(const irc::proto::Message &message);
     void appendStatusNotice(std::string sender, std::string text);
+    void appendActiveNotice(std::string sender, std::string text);
+    void handleWhoisUser(const irc::proto::Message &message);
+    void handleWhoisServer(const irc::proto::Message &message);
+    void handleWhoisText(const irc::proto::Message &message);
+    void handleWhoisIdle(const irc::proto::Message &message);
+    void handleWhoisEnd(const irc::proto::Message &message);
+    void handleWhoisChannels(const irc::proto::Message &message);
+    void handleWhoisAccount(const irc::proto::Message &message);
     void handleNamReply(const irc::proto::Message &message);
     void handleEndOfNames(const irc::proto::Message &message);
     void handleRplTopic(const irc::proto::Message &message);
@@ -209,6 +219,8 @@ class Session {
     [[nodiscard]] std::expected<ActionResult, ActionError> executeAction(std::string_view text);
     [[nodiscard]] std::expected<ActionResult, ActionError>
     executeCtcp(std::string_view target, std::string_view command, std::string_view params) const;
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeWhois(std::string_view nick, std::optional<std::string_view> server) const;
 
     Identity identity_;
     std::string clientVersion_ = std::string(defaultClientVersion);

@@ -177,8 +177,20 @@ ParseResult parseCtcpCommand(std::string_view args) {
     return CtcpCommand{std::string(target), toAsciiUpper(command), std::string(params)};
 }
 
+ParseResult parseWhoisCommand(std::string_view args) {
+    const auto [first, rest] = splitFirstToken(args);
+    if (first.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    const std::string_view second = splitFirstToken(rest).first;
+    if (second.empty()) {
+        return WhoisCommand{std::string(first), std::nullopt};
+    }
+    return WhoisCommand{std::string(second), std::string(first)};
+}
+
 ParseResult parseSlashCommand(std::string_view input) {
-    constexpr std::array<CommandEntry, 12> commands{{
+    constexpr std::array<CommandEntry, 14> commands{{
         {"join", parseJoinCommand},
         {"part", parsePartCommand},
         {"msg", parseMsgCommand},
@@ -191,6 +203,8 @@ ParseResult parseSlashCommand(std::string_view input) {
         {"names", parseNamesCommand},
         {"me", parseActionCommand},
         {"ctcp", parseCtcpCommand},
+        {"whois", parseWhoisCommand},
+        {"wi", parseWhoisCommand},
     }};
     const std::string_view body = input.substr(1);
     const std::size_t spacePos = body.find(' ');

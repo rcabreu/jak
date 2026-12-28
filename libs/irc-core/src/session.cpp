@@ -5,6 +5,7 @@
 #include <array>
 #include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <map>
 #include <optional>
@@ -77,6 +78,10 @@ bool isValidText(std::string_view text) {
 
 bool isValidOptionalReason(std::optional<std::string_view> reason) {
     return !reason.has_value() || isValidText(*reason);
+}
+
+bool isValidOptionalTarget(std::optional<std::string_view> target) {
+    return !target.has_value() || isValidTarget(*target);
 }
 
 bool isAsciiAlnum(char character) {
@@ -234,6 +239,54 @@ std::vector<std::string> buildPartParams(std::string_view channel,
         return {std::string(channel), std::string(*reason)};
     }
     return {std::string(channel)};
+}
+
+std::vector<std::string> buildWhoisParams(std::string_view nick,
+                                          std::optional<std::string_view> server) {
+    if (server.has_value()) {
+        return {std::string(*server), std::string(nick)};
+    }
+    return {std::string(nick)};
+}
+
+std::string whoisPrefix(std::string_view nick) { return "[WHOIS " + std::string(nick) + "] "; }
+
+std::optional<std::uint64_t> parseUint64(std::string_view text) {
+    if (!isAllAsciiDigits(text)) {
+        return std::nullopt;
+    }
+    std::uint64_t value = 0;
+    const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (ec != std::errc{} || ptr != text.data() + text.size()) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+std::string formatIdleSeconds(std::uint64_t totalSeconds) {
+    struct Unit {
+        std::uint64_t seconds;
+        char suffix;
+    };
+    constexpr std::array<Unit, 3> higherUnits{{{86400, 'd'}, {3600, 'h'}, {60, 'm'}}};
+    std::string result;
+    std::uint64_t remaining = totalSeconds;
+    for (const auto &unit : higherUnits) {
+        const std::uint64_t count = remaining / unit.seconds;
+        remaining %= unit.seconds;
+        if (count > 0 || !result.empty()) {
+            result += std::to_string(count) + unit.suffix + ' ';
+        }
+    }
+    result += std::to_string(remaining) + 's';
+    return result;
+}
+
+std::string formatIdleDuration(std::string_view secondsText) {
+    if (const auto parsed = parseUint64(secondsText)) {
+        return formatIdleSeconds(*parsed);
+    }
+    return std::string(secondsText) + "s";
 }
 
 std::string formatPartText(std::string_view sender, std::string_view channel,
@@ -576,6 +629,17 @@ std::expected<irc::proto::Message, CommandError> Session::sendCtcp(std::string_v
     };
 }
 
+std::expected<irc::proto::Message, CommandError>
+Session::whois(std::string_view nick, std::optional<std::string_view> server) const {
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(CommandError::NotRegistered);
+    }
+    if (!isValidTarget(nick) || !isValidOptionalTarget(server)) {
+        return std::unexpected(CommandError::InvalidTarget);
+    }
+    return irc::proto::Message{{}, std::nullopt, "WHOIS", buildWhoisParams(nick, server)};
+}
+
 std::expected<void, ActionError> Session::selectWindow(std::string_view selector) {
     const auto index = resolveWindowIndex(selector);
     if (!index.has_value()) {
@@ -628,6 +692,9 @@ std::expected<ActionResult, ActionError> Session::executeInput(std::string_view 
             [this](const ActionCommand &cmd) { return executeAction(cmd.text); },
             [this](const CtcpCommand &cmd) {
                 return executeCtcp(cmd.target, cmd.command, cmd.params);
+            },
+            [this](const WhoisCommand &cmd) {
+                return executeWhois(cmd.nick, asOptionalView(cmd.server));
             },
         },
         *parsed);
@@ -789,22 +856,19 @@ void Session::handleSessionEvent(const irc::proto::Message &message) {
         std::string_view command;
         Handler handler;
     };
-    constexpr std::array<HandlerEntry, 15> handlers{{
-        {"001", &Session::handleWelcome},
-        {"JOIN", &Session::handleJoin},
-        {"PART", &Session::handlePart},
-        {"NOTICE", &Session::handleNotice},
-        {"ERROR", &Session::handleError},
-        {"353", &Session::handleNamReply},
-        {"366", &Session::handleEndOfNames},
-        {"332", &Session::handleRplTopic},
-        {"331", &Session::handleRplNoTopic},
-        {"TOPIC", &Session::handleTopic},
-        {"324", &Session::handleChannelModeIs},
-        {"MODE", &Session::handleMode},
-        {"NICK", &Session::handleNick},
-        {"QUIT", &Session::handleQuit},
-        {"KICK", &Session::handleKick},
+    constexpr std::array<HandlerEntry, 23> handlers{{
+        {"001", &Session::handleWelcome},       {"JOIN", &Session::handleJoin},
+        {"PART", &Session::handlePart},         {"NOTICE", &Session::handleNotice},
+        {"ERROR", &Session::handleError},       {"353", &Session::handleNamReply},
+        {"366", &Session::handleEndOfNames},    {"332", &Session::handleRplTopic},
+        {"331", &Session::handleRplNoTopic},    {"TOPIC", &Session::handleTopic},
+        {"324", &Session::handleChannelModeIs}, {"MODE", &Session::handleMode},
+        {"NICK", &Session::handleNick},         {"QUIT", &Session::handleQuit},
+        {"KICK", &Session::handleKick},         {"311", &Session::handleWhoisUser},
+        {"312", &Session::handleWhoisServer},   {"313", &Session::handleWhoisText},
+        {"317", &Session::handleWhoisIdle},     {"318", &Session::handleWhoisEnd},
+        {"319", &Session::handleWhoisChannels}, {"330", &Session::handleWhoisAccount},
+        {"671", &Session::handleWhoisText},
     }};
     for (const auto &entry : handlers) {
         if (entry.command == message.command) {
@@ -976,6 +1040,72 @@ void Session::appendStatusNotice(std::string sender, std::string text) {
     appendToBuffer(statusTarget,
                    BufferEntry{EntryKind::System, std::move(sender), std::move(text)});
     markActivityIfInactive(/*index=*/0);
+}
+
+void Session::appendActiveNotice(std::string sender, std::string text) {
+    appendToBuffer(windows_[activeWindowIndex_].target,
+                   BufferEntry{EntryKind::System, std::move(sender), std::move(text)});
+}
+
+void Session::handleWhoisUser(const irc::proto::Message &message) {
+    if (message.params.size() < 6) {
+        return;
+    }
+    const std::string text = whoisPrefix(message.params[1]) + message.params[2] + "@" +
+                             message.params[3] + " (" + message.params[5] + ")";
+    appendActiveNotice(std::string(senderView(message.prefix)), text);
+}
+
+void Session::handleWhoisServer(const irc::proto::Message &message) {
+    if (message.params.size() < 3) {
+        return;
+    }
+    std::string text = whoisPrefix(message.params[1]) + "server: " + message.params[2];
+    if (const auto info = optionalNonEmptyParam(message.params, /*index=*/3)) {
+        text += " (" + std::string(*info) + ")";
+    }
+    appendActiveNotice(std::string(senderView(message.prefix)), std::move(text));
+}
+
+void Session::handleWhoisText(const irc::proto::Message &message) {
+    if (message.params.size() < 3) {
+        return;
+    }
+    appendActiveNotice(std::string(senderView(message.prefix)),
+                       whoisPrefix(message.params[1]) + message.params[2]);
+}
+
+void Session::handleWhoisIdle(const irc::proto::Message &message) {
+    if (message.params.size() < 3) {
+        return;
+    }
+    appendActiveNotice(std::string(senderView(message.prefix)),
+                       whoisPrefix(message.params[1]) +
+                           "idle: " + formatIdleDuration(message.params[2]));
+}
+
+void Session::handleWhoisEnd(const irc::proto::Message &message) {
+    if (message.params.size() < 2) {
+        return;
+    }
+    appendActiveNotice(std::string(senderView(message.prefix)),
+                       whoisPrefix(message.params[1]) + "End of WHOIS");
+}
+
+void Session::handleWhoisChannels(const irc::proto::Message &message) {
+    if (message.params.size() < 3) {
+        return;
+    }
+    appendActiveNotice(std::string(senderView(message.prefix)),
+                       whoisPrefix(message.params[1]) + "channels: " + message.params[2]);
+}
+
+void Session::handleWhoisAccount(const irc::proto::Message &message) {
+    if (message.params.size() < 3) {
+        return;
+    }
+    appendActiveNotice(std::string(senderView(message.prefix)),
+                       whoisPrefix(message.params[1]) + "account: " + message.params[2]);
 }
 
 void Session::handleNamReply(const irc::proto::Message &message) {
@@ -1363,6 +1493,15 @@ std::expected<ActionResult, ActionError> Session::executeCtcp(std::string_view t
                                                               std::string_view command,
                                                               std::string_view params) const {
     const auto message = sendCtcp(target, command, params);
+    if (!message.has_value()) {
+        return std::unexpected(mapCommandError(message.error()));
+    }
+    return ActionResult{{*message}, false};
+}
+
+std::expected<ActionResult, ActionError>
+Session::executeWhois(std::string_view nick, std::optional<std::string_view> server) const {
+    const auto message = whois(nick, server);
     if (!message.has_value()) {
         return std::unexpected(mapCommandError(message.error()));
     }

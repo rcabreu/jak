@@ -75,9 +75,15 @@ struct CtcpCommand {
     bool operator==(const CtcpCommand &) const = default;
 };
 
-using UserCommand =
-    std::variant<SayCommand, JoinCommand, PartCommand, MsgCommand, WindowCommand, QuitCommand,
-                 TopicCommand, ModeCommand, NickCommand, NamesCommand, ActionCommand, CtcpCommand>;
+struct WhoisCommand {
+    std::string nick;
+    std::optional<std::string> server;
+    bool operator==(const WhoisCommand &) const = default;
+};
+
+using UserCommand = std::variant<SayCommand, JoinCommand, PartCommand, MsgCommand, WindowCommand,
+                                 QuitCommand, TopicCommand, ModeCommand, NickCommand, NamesCommand,
+                                 ActionCommand, CtcpCommand, WhoisCommand>;
 
 enum class InputError {
     EmptyInput,
