@@ -18,6 +18,8 @@
 12. 012-status-diagnostics: route server/AUTH notices, ERROR lines, server
     numerics (MOTD and 4xx/5xx), disconnect reasons, and local command errors
     to visible buffers.
+13. 013-whois: /whois command (nick and server+nick) and formatted WHOIS reply
+    numerics (311, 312, 313, 317, 318, 319, 330, 671) in the active window.
 
 Each slice gets its own file before work starts: goal, observable
 acceptance criteria, the tests that prove it, files it may touch,
