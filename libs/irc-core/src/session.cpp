@@ -1,4 +1,5 @@
 #include <irc/core/command.hpp>
+#include <irc/core/mention.hpp>
 #include <irc/core/session.hpp>
 
 #include <algorithm>
@@ -478,6 +479,7 @@ std::vector<irc::proto::Message> Session::onConnected() {
     joinedChannels_.clear();
     channels_.clear();
     buffers_.clear();
+    pendingMentionChannel_.reset();
     resetWindows();
     saslAdvertised_ = false;
 
@@ -511,6 +513,12 @@ std::vector<irc::proto::Message> Session::onMessage(const irc::proto::Message &m
     return {};
 }
 
+std::optional<std::string> Session::takeMentionChannel() {
+    std::optional<std::string> channel = std::move(pendingMentionChannel_);
+    pendingMentionChannel_.reset();
+    return channel;
+}
+
 void Session::onDisconnected(std::string_view reason) {
     if (state_ == ConnectionState::Disconnected) {
         return;
@@ -518,6 +526,7 @@ void Session::onDisconnected(std::string_view reason) {
     state_ = ConnectionState::Disconnected;
     joinedChannels_.clear();
     channels_.clear();
+    pendingMentionChannel_.reset();
     appendToBuffer(statusTarget, BufferEntry{EntryKind::System, "", formatDisconnectText(reason)});
 }
 
@@ -979,6 +988,7 @@ std::vector<irc::proto::Message> Session::handlePrivmsg(const irc::proto::Messag
     }
     appendToBuffer(bufferTarget, BufferEntry{EntryKind::Message, sender, text});
     updatePrivmsgWindow(target, bufferTarget);
+    recordMentionIfMatched(target, sender, text);
     return {};
 }
 
@@ -989,6 +999,7 @@ std::vector<irc::proto::Message> Session::handlePrivmsgCtcp(const irc::proto::Ct
     if (ctcp.command == "ACTION") {
         appendToBuffer(bufferTarget, BufferEntry{EntryKind::Action, sender, ctcp.params});
         updatePrivmsgWindow(wireTarget, bufferTarget);
+        recordMentionIfMatched(wireTarget, sender, ctcp.params);
         return {};
     }
     appendToBuffer(statusTarget, BufferEntry{EntryKind::System, sender,
@@ -1261,6 +1272,17 @@ void Session::handleKick(const irc::proto::Message &message) {
         leaveChannelState(channel);
     } else if (const auto found = channels_.find(toAsciiLower(channel)); found != channels_.end()) {
         found->second.channel.removeMember(kickedNick);
+    }
+}
+
+void Session::recordMentionIfMatched(std::string_view wireTarget, std::string_view sender,
+                                     std::string_view text) {
+    if (pendingMentionChannel_.has_value() || !isChannelName(wireTarget) ||
+        equalsAsciiIgnoreCase(sender, identity_.nick)) {
+        return;
+    }
+    if (containsNickMention(text, identity_.nick)) {
+        pendingMentionChannel_ = std::string(wireTarget);
     }
 }
 

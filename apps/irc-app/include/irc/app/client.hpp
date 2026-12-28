@@ -8,6 +8,7 @@
 #include <irc/core/buffer.hpp>
 #include <irc/core/channel.hpp>
 #include <irc/core/command.hpp>
+#include <irc/core/mention.hpp>
 #include <irc/core/sasl.hpp>
 #include <irc/core/session.hpp>
 #include <irc/tui/theme.hpp>
@@ -38,6 +39,7 @@ struct ConnectConfig {
     std::size_t scrollbackLimit = irc::core::TextBuffer::defaultMaxEntries;
     irc::tui::Theme theme = irc::tui::defaultBitchxTheme();
     std::vector<std::string> autoJoin{};
+    std::chrono::milliseconds mentionDuration = irc::core::MentionTracker::defaultDuration;
 };
 
 enum class ConnectError {
@@ -84,6 +86,7 @@ class IrcClient {
     channelState(std::string_view channel) const;
     [[nodiscard]] std::vector<irc::core::WindowInfo> windows() const;
     [[nodiscard]] irc::core::WindowInfo activeWindow() const;
+    [[nodiscard]] std::optional<std::string> activeMentionChannel() const;
     [[nodiscard]] irc::tui::ViewState viewState(std::string_view clockText,
                                                 std::string_view inputText = "") const;
     [[nodiscard]] std::vector<irc::core::BufferEntry> bufferEntries(std::string_view target) const;

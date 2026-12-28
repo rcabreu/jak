@@ -25,6 +25,7 @@ struct ViewState {
     std::size_t scrollOffset = 0;
     std::size_t nicklistOffset = 0;
     Theme theme = defaultBitchxTheme();
+    std::string mentionChannel{};
 };
 
 struct ViewportSize {
