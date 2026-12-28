@@ -49,7 +49,7 @@ bool isValidSasl(const std::optional<irc::core::SaslCredentials> &sasl) {
 
 bool isValidConfig(const ConnectConfig &config) {
     return !config.host.empty() && config.port > 0 && isValidIdentity(config.identity) &&
-           isValidSasl(config.sasl);
+           isValidSasl(config.sasl) && config.mentionDuration > std::chrono::milliseconds::zero();
 }
 
 bool configureTrustStore(asio::ssl::context &context, const TlsConfig &tls) {
@@ -169,7 +169,8 @@ struct IrcClient::Impl {
         }
 
         startSession(std::move(config.identity), std::move(config.sasl), config.tls.enabled,
-                     config.scrollbackLimit, std::move(config.theme), std::move(config.autoJoin));
+                     config.scrollbackLimit, std::move(config.theme), std::move(config.autoJoin),
+                     config.mentionDuration);
         return {};
     }
 
@@ -317,6 +318,11 @@ struct IrcClient::Impl {
         return activeWindow_;
     }
 
+    [[nodiscard]] std::optional<std::string> activeMentionChannel() const {
+        std::lock_guard lock(mutex_);
+        return currentMentionChannelLocked();
+    }
+
     [[nodiscard]] irc::tui::ViewState viewState(std::string_view clockText,
                                                 std::string_view inputText) const {
         std::lock_guard lock(mutex_);
@@ -333,6 +339,7 @@ struct IrcClient::Impl {
             channelModes = found->second.modes;
             nicks = formatChannelNicks(found->second.members);
         }
+        std::string mentionChannel = currentMentionChannelLocked().value_or(std::string{});
         return irc::tui::ViewState{
             std::string(clockText),
             nick_,
@@ -348,6 +355,7 @@ struct IrcClient::Impl {
             activeWindow_.scrollOffset,
             activeWindow_.nicklistOffset,
             theme_,
+            std::move(mentionChannel),
         };
     }
 
@@ -523,6 +531,8 @@ struct IrcClient::Impl {
 
     void resetTransportState() {
         ioContext_.restart();
+        mentionTimer_.reset();
+        mentionTracker_.clear();
         transport_.reset();
         sslContext_.reset();
         workGuard_.reset();
@@ -584,8 +594,11 @@ struct IrcClient::Impl {
 
     void startSession(irc::core::Identity identity, std::optional<irc::core::SaslCredentials> sasl,
                       bool tlsEnabled, std::size_t scrollbackLimit, irc::tui::Theme theme,
-                      std::vector<std::string> autoJoin) {
+                      std::vector<std::string> autoJoin,
+                      std::chrono::milliseconds mentionDuration) {
         session_.emplace(std::move(identity), std::move(sasl), scrollbackLimit);
+        mentionTracker_ = irc::core::MentionTracker(mentionDuration);
+        mentionTimer_.emplace(ioContext_);
         autoJoin_ = std::move(autoJoin);
         autoJoinSent_ = false;
         workGuard_.emplace(asio::make_work_guard(ioContext_));
@@ -619,6 +632,7 @@ struct IrcClient::Impl {
             state_ = irc::core::ConnectionState::Disconnected;
             saslState_ = irc::core::SaslState::Disabled;
             isTls_ = false;
+            activeMention_.reset();
         }
         stateCv_.notify_all();
     }
@@ -659,6 +673,7 @@ struct IrcClient::Impl {
             windows_ = session_->windows();
             activeWindow_ = session_->activeWindow();
             buffers_ = session_->buffers();
+            activeMention_ = mentionTracker_.activeAlert(std::chrono::steady_clock::now());
             if (notifyCallback && onUpdate_) {
                 callback = onUpdate_;
                 ++callbacksInFlight_;
@@ -793,6 +808,38 @@ struct IrcClient::Impl {
         return joins;
     }
 
+    [[nodiscard]] std::optional<std::string> currentMentionChannelLocked() const {
+        if (activeMention_.has_value() &&
+            std::chrono::steady_clock::now() < activeMention_->expiresAt) {
+            return activeMention_->channel;
+        }
+        return std::nullopt;
+    }
+
+    void cancelMentionTimer() {
+        if (mentionTimer_.has_value()) {
+            mentionTimer_->cancel();
+        }
+    }
+
+    void recordMention(std::string_view channel) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!mentionTracker_.record(channel, now)) {
+            return;
+        }
+        if (const auto expiresAt = mentionTracker_.activeExpiresAt(now);
+            expiresAt.has_value() && mentionTimer_.has_value()) {
+            mentionTimer_->expires_at(*expiresAt);
+            mentionTimer_->async_wait([this](const asio::error_code &error) {
+                if (error || closing_ || transportClosed_) {
+                    return;
+                }
+                mentionTracker_.expireIfNeeded(std::chrono::steady_clock::now());
+                publishSnapshot(/*notifyCallback=*/true);
+            });
+        }
+    }
+
     void handleIncomingLine(std::string_view line) {
         if (!session_.has_value()) {
             return;
@@ -802,6 +849,9 @@ struct IrcClient::Impl {
             return;
         }
         auto replies = session_->onMessage(*parsed);
+        if (const auto mentionedChannel = session_->takeMentionChannel()) {
+            recordMention(*mentionedChannel);
+        }
         publishSnapshot();
         if (disconnectAfterFlush_) {
             return;
@@ -817,6 +867,8 @@ struct IrcClient::Impl {
         }
         transportClosed_ = true;
         disconnectAfterFlush_ = false;
+        cancelMentionTimer();
+        mentionTracker_.clear();
         closeTransport();
         if (!writeInFlight_) {
             outboundQueue_.clear();
@@ -844,6 +896,8 @@ struct IrcClient::Impl {
         closing_ = true;
         transportClosed_ = true;
         disconnectAfterFlush_ = false;
+        cancelMentionTimer();
+        mentionTracker_.clear();
         closeTransport();
         if (session_.has_value()) {
             session_->onDisconnected();
@@ -865,12 +919,14 @@ struct IrcClient::Impl {
     std::vector<irc::core::WindowInfo> windows_{defaultStatusWindow()};
     irc::core::WindowInfo activeWindow_ = defaultStatusWindow();
     std::map<std::string, irc::core::TextBuffer> buffers_;
+    std::optional<irc::core::MentionAlert> activeMention_;
     irc::tui::Theme theme_ = irc::tui::defaultBitchxTheme();
     std::function<void()> onUpdate_;
     std::size_t callbacksInFlight_ = 0;
     bool stopped_ = true;
 
     std::optional<irc::core::Session> session_;
+    irc::core::MentionTracker mentionTracker_;
     std::vector<std::string> autoJoin_;
     bool autoJoinSent_ = false;
     std::array<char, readChunkSize> readChunk_{};
@@ -882,6 +938,7 @@ struct IrcClient::Impl {
     bool disconnectAfterFlush_ = false;
 
     asio::io_context ioContext_;
+    std::optional<asio::steady_timer> mentionTimer_;
     std::optional<WorkGuard> workGuard_;
     std::optional<asio::ssl::context> sslContext_;
     std::optional<TransportStream> transport_;
@@ -951,6 +1008,10 @@ std::optional<irc::core::ChannelState> IrcClient::channelState(std::string_view 
 std::vector<irc::core::WindowInfo> IrcClient::windows() const { return impl_->windows(); }
 
 irc::core::WindowInfo IrcClient::activeWindow() const { return impl_->activeWindow(); }
+
+std::optional<std::string> IrcClient::activeMentionChannel() const {
+    return impl_->activeMentionChannel();
+}
 
 irc::tui::ViewState IrcClient::viewState(std::string_view clockText,
                                          std::string_view inputText) const {

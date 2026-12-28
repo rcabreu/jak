@@ -93,6 +93,7 @@ class Session {
 
     [[nodiscard]] std::vector<irc::proto::Message> onConnected();
     [[nodiscard]] std::vector<irc::proto::Message> onMessage(const irc::proto::Message &message);
+    [[nodiscard]] std::optional<std::string> takeMentionChannel();
     void onDisconnected(std::string_view reason = "");
     void appendLocalNotice(std::string_view text);
 
@@ -191,6 +192,8 @@ class Session {
     void handleQuit(const irc::proto::Message &message);
     void handleKick(const irc::proto::Message &message);
     void updatePrivmsgWindow(std::string_view wireTarget, std::string_view bufferTarget);
+    void recordMentionIfMatched(std::string_view wireTarget, std::string_view sender,
+                                std::string_view text);
     TrackedChannel &ensureChannel(std::string_view channel);
     void recordJoinedChannel(const std::string &channel);
     void removeJoinedChannel(std::string_view channel);
@@ -241,6 +244,7 @@ class Session {
     std::vector<WindowSlot> windows_;
     std::size_t activeWindowIndex_ = 0;
     std::map<std::string, TextBuffer> buffers_;
+    std::optional<std::string> pendingMentionChannel_;
 };
 
 }

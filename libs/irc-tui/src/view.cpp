@@ -251,6 +251,11 @@ ftxui::Element renderStatusSegment(std::string_view value, const Theme &theme) {
     });
 }
 
+ftxui::Element renderMentionBadge(std::string_view channel) {
+    return ftxui::text("[PING " + std::string(channel) + "]") | ftxui::bold |
+           ftxui::color(ftxui::Color::Black) | ftxui::bgcolor(ftxui::Color::DarkOrange);
+}
+
 ftxui::Element renderStatusBar(const ViewState &state, std::size_t clampedScroll) {
     const std::string_view clock = fallback(state.clockText, /*defaultValue=*/"--:--");
     const std::string_view nick = fallback(state.nick, /*defaultValue=*/"none");
@@ -273,15 +278,21 @@ ftxui::Element renderStatusBar(const ViewState &state, std::size_t clampedScroll
         renderStatusSegment(connState, state.theme),
         ftxui::filler(),
     });
-    if (clampedScroll == 0) {
+    if (clampedScroll == 0 && state.mentionChannel.empty()) {
         return singleLine(std::move(mainSegments)) |
                ftxui::bgcolor(toFtxuiColor(state.theme.barBackground));
     }
-    return ftxui::hbox({
-               std::move(mainSegments) | ftxui::xframe | ftxui::flex,
-               ftxui::text(" "),
-               renderStatusSegment("+" + std::to_string(clampedScroll), state.theme),
-           }) |
+    ftxui::Elements barParts;
+    barParts.push_back(std::move(mainSegments) | ftxui::xframe | ftxui::flex);
+    if (!state.mentionChannel.empty()) {
+        barParts.push_back(ftxui::text(" "));
+        barParts.push_back(renderMentionBadge(state.mentionChannel));
+    }
+    if (clampedScroll > 0) {
+        barParts.push_back(ftxui::text(" "));
+        barParts.push_back(renderStatusSegment("+" + std::to_string(clampedScroll), state.theme));
+    }
+    return ftxui::hbox(std::move(barParts)) |
            ftxui::size(ftxui::HEIGHT, ftxui::EQUAL, /*value=*/1) |
            ftxui::bgcolor(toFtxuiColor(state.theme.barBackground));
 }
