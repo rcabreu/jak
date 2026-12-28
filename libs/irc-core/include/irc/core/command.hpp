@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <expected>
 #include <optional>
 #include <string>
@@ -81,9 +82,14 @@ struct WhoisCommand {
     bool operator==(const WhoisCommand &) const = default;
 };
 
+struct CopyCommand {
+    std::size_t count = 1;
+    bool operator==(const CopyCommand &) const = default;
+};
+
 using UserCommand = std::variant<SayCommand, JoinCommand, PartCommand, MsgCommand, WindowCommand,
                                  QuitCommand, TopicCommand, ModeCommand, NickCommand, NamesCommand,
-                                 ActionCommand, CtcpCommand, WhoisCommand>;
+                                 ActionCommand, CtcpCommand, WhoisCommand, CopyCommand>;
 
 enum class InputError {
     EmptyInput,

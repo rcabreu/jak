@@ -36,6 +36,7 @@ add_executable(jak_tests
     interactive_app_test.cpp
     status_diagnostics_test.cpp
     whois_test.cpp
+    text_copy_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE

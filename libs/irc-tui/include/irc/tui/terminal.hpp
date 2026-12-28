@@ -15,9 +15,14 @@ struct TerminalHooks {
     std::function<bool(const UiAction &action)> onAction;
 };
 
+struct TerminalOptions {
+    bool trackMouse = false;
+    bool operator==(const TerminalOptions &) const = default;
+};
+
 class TerminalApp {
   public:
-    explicit TerminalApp(TerminalHooks hooks);
+    explicit TerminalApp(TerminalHooks hooks, TerminalOptions options = {});
     ~TerminalApp();
 
     TerminalApp(const TerminalApp &) = delete;
@@ -25,6 +30,7 @@ class TerminalApp {
     TerminalApp(TerminalApp &&) = delete;
     TerminalApp &operator=(TerminalApp &&) = delete;
 
+    [[nodiscard]] bool tracksMouse() const;
     void run();
     void requestRedraw();
     void requestExit();

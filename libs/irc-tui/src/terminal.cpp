@@ -86,10 +86,14 @@ std::optional<KeyEvent> translateEvent(const ftxui::Event &event) {
 }
 
 struct TerminalApp::Impl {
-    explicit Impl(TerminalHooks hooks) : hooks_(std::move(hooks)) {}
+    Impl(TerminalHooks hooks, TerminalOptions options)
+        : hooks_(std::move(hooks)), options_(options) {}
+
+    [[nodiscard]] bool tracksMouse() const { return options_.trackMouse; }
 
     void run() {
         screen_.ForceHandleCtrlC(/*force=*/false);
+        screen_.TrackMouse(options_.trackMouse);
         auto renderer = ftxui::Renderer([this]() { return renderFrame(); });
         auto component = ftxui::CatchEvent(
             renderer, [this](const ftxui::Event &event) { return handleEvent(event); });
@@ -128,14 +132,18 @@ struct TerminalApp::Impl {
     }
 
     TerminalHooks hooks_;
+    TerminalOptions options_;
     InputController controller_;
     ftxui::ScreenInteractive screen_ = ftxui::ScreenInteractive::Fullscreen();
     std::vector<std::string> lastNicks_;
 };
 
-TerminalApp::TerminalApp(TerminalHooks hooks) : impl_(std::make_unique<Impl>(std::move(hooks))) {}
+TerminalApp::TerminalApp(TerminalHooks hooks, TerminalOptions options)
+    : impl_(std::make_unique<Impl>(std::move(hooks), options)) {}
 
 TerminalApp::~TerminalApp() = default;
+
+bool TerminalApp::tracksMouse() const { return impl_->tracksMouse(); }
 
 void TerminalApp::run() { impl_->run(); }
 

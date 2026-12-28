@@ -1,6 +1,7 @@
 find_package(ftxui CONFIG REQUIRED)
 
 add_library(irc-tui STATIC
+    src/clipboard.cpp
     src/controller.cpp
     src/terminal.cpp
     src/theme.cpp
