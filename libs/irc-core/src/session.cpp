@@ -480,6 +480,7 @@ std::vector<irc::proto::Message> Session::onConnected() {
     channels_.clear();
     buffers_.clear();
     pendingMentionChannel_.reset();
+    pendingServerError_.reset();
     resetWindows();
     saslAdvertised_ = false;
 
@@ -519,6 +520,12 @@ std::optional<std::string> Session::takeMentionChannel() {
     return channel;
 }
 
+std::optional<std::string> Session::takeServerErrorReason() {
+    std::optional<std::string> reason = std::move(pendingServerError_);
+    pendingServerError_.reset();
+    return reason;
+}
+
 void Session::onDisconnected(std::string_view reason) {
     if (state_ == ConnectionState::Disconnected) {
         return;
@@ -527,7 +534,14 @@ void Session::onDisconnected(std::string_view reason) {
     joinedChannels_.clear();
     channels_.clear();
     pendingMentionChannel_.reset();
-    appendToBuffer(statusTarget, BufferEntry{EntryKind::System, "", formatDisconnectText(reason)});
+    pendingServerError_.reset();
+    const std::string disconnectText = formatDisconnectText(reason);
+    appendToBuffer(statusTarget, BufferEntry{EntryKind::System, "", disconnectText});
+    markActivityIfInactive(/*index=*/0);
+    if (activeWindowIndex_ != 0 && activeWindowIndex_ < windows_.size()) {
+        appendToBuffer(windows_[activeWindowIndex_].target,
+                       BufferEntry{EntryKind::System, "", disconnectText});
+    }
 }
 
 void Session::appendLocalNotice(std::string_view text) {
@@ -1061,9 +1075,17 @@ void Session::handleNotice(const irc::proto::Message &message) {
 
 void Session::handleError(const irc::proto::Message &message) {
     const auto reason = optionalNonEmptyParam(message.params, /*index=*/0);
-    const std::string text =
-        reason.has_value() ? "ERROR: " + std::string(*reason) : "ERROR: Server closed connection";
+    const std::string resolvedReason =
+        reason.has_value() ? std::string(*reason) : "Server closed connection";
+    const std::string text = "ERROR: " + resolvedReason;
     appendStatusNotice(serverName_, text);
+    if (activeWindowIndex_ != 0 && activeWindowIndex_ < windows_.size()) {
+        appendToBuffer(windows_[activeWindowIndex_].target,
+                       BufferEntry{EntryKind::System, serverName_, text});
+    }
+    if (!pendingServerError_.has_value()) {
+        pendingServerError_ = resolvedReason;
+    }
 }
 
 void Session::handleNumericFallback(const irc::proto::Message &message) {

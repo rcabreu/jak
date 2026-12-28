@@ -6,6 +6,7 @@ add_library(irc-core STATIC
     src/sasl.cpp
     src/session.cpp
     src/version.cpp
+    src/watchdog.cpp
 )
 
 target_include_directories(irc-core PUBLIC
