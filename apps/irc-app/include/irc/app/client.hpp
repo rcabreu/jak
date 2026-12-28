@@ -11,6 +11,7 @@
 #include <irc/core/mention.hpp>
 #include <irc/core/sasl.hpp>
 #include <irc/core/session.hpp>
+#include <irc/core/watchdog.hpp>
 #include <irc/tui/theme.hpp>
 #include <irc/tui/view.hpp>
 #include <memory>
@@ -40,6 +41,7 @@ struct ConnectConfig {
     irc::tui::Theme theme = irc::tui::defaultBitchxTheme();
     std::vector<std::string> autoJoin{};
     std::chrono::milliseconds mentionDuration = irc::core::MentionTracker::defaultDuration;
+    irc::core::KeepaliveConfig keepalive{};
 };
 
 enum class ConnectError {

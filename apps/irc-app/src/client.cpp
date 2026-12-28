@@ -16,11 +16,14 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <openssl/ssl.h>
 #include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -49,7 +52,8 @@ bool isValidSasl(const std::optional<irc::core::SaslCredentials> &sasl) {
 
 bool isValidConfig(const ConnectConfig &config) {
     return !config.host.empty() && config.port > 0 && isValidIdentity(config.identity) &&
-           isValidSasl(config.sasl) && config.mentionDuration > std::chrono::milliseconds::zero();
+           isValidSasl(config.sasl) && config.mentionDuration > std::chrono::milliseconds::zero() &&
+           config.keepalive.valid();
 }
 
 bool configureTrustStore(asio::ssl::context &context, const TlsConfig &tls) {
@@ -109,6 +113,28 @@ bool configureStreamVerification(TlsStream &stream, const std::string &sniHost, 
     return SSL_set_tlsext_host_name(stream.native_handle(), sniHost.c_str()) == 1;
 }
 
+void configureTcpKeepalive(TcpSocket &socket) {
+    asio::error_code ignore;
+    socket.set_option(asio::socket_base::keep_alive(true), ignore);
+    const int fd = socket.native_handle();
+#if defined(__APPLE__)
+    constexpr int keepIdleSeconds = 60;
+    (void)::setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &keepIdleSeconds, sizeof(keepIdleSeconds));
+#elif defined(TCP_KEEPIDLE)
+    constexpr int keepIdleSeconds = 60;
+    (void)::setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &keepIdleSeconds, sizeof(keepIdleSeconds));
+#endif
+#if defined(TCP_KEEPINTVL)
+    constexpr int keepIntervalSeconds = 15;
+    (void)::setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &keepIntervalSeconds,
+                       sizeof(keepIntervalSeconds));
+#endif
+#if defined(TCP_KEEPCNT)
+    constexpr int keepCount = 4;
+    (void)::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &keepCount, sizeof(keepCount));
+#endif
+}
+
 std::optional<TcpSocket> connectTcpSocket(asio::io_context &ioContext, const std::string &host,
                                           std::uint16_t port) {
     asio::error_code error;
@@ -122,6 +148,7 @@ std::optional<TcpSocket> connectTcpSocket(asio::io_context &ioContext, const std
     if (error) {
         return std::nullopt;
     }
+    configureTcpKeepalive(socket);
     return socket;
 }
 
@@ -170,7 +197,7 @@ struct IrcClient::Impl {
 
         startSession(std::move(config.identity), std::move(config.sasl), config.tls.enabled,
                      config.scrollbackLimit, std::move(config.theme), std::move(config.autoJoin),
-                     config.mentionDuration);
+                     config.mentionDuration, config.keepalive);
         return {};
     }
 
@@ -532,7 +559,9 @@ struct IrcClient::Impl {
     void resetTransportState() {
         ioContext_.restart();
         mentionTimer_.reset();
+        watchdogTimer_.reset();
         mentionTracker_.clear();
+        watchdog_.stop();
         transport_.reset();
         sslContext_.reset();
         workGuard_.reset();
@@ -594,11 +623,13 @@ struct IrcClient::Impl {
 
     void startSession(irc::core::Identity identity, std::optional<irc::core::SaslCredentials> sasl,
                       bool tlsEnabled, std::size_t scrollbackLimit, irc::tui::Theme theme,
-                      std::vector<std::string> autoJoin,
-                      std::chrono::milliseconds mentionDuration) {
+                      std::vector<std::string> autoJoin, std::chrono::milliseconds mentionDuration,
+                      irc::core::KeepaliveConfig keepalive) {
         session_.emplace(std::move(identity), std::move(sasl), scrollbackLimit);
         mentionTracker_ = irc::core::MentionTracker(mentionDuration);
+        watchdog_ = irc::core::ConnectionWatchdog(keepalive);
         mentionTimer_.emplace(ioContext_);
+        watchdogTimer_.emplace(ioContext_);
         autoJoin_ = std::move(autoJoin);
         autoJoinSent_ = false;
         workGuard_.emplace(asio::make_work_guard(ioContext_));
@@ -783,6 +814,9 @@ struct IrcClient::Impl {
             }
             handleIncomingLine(line);
             start = newlinePos + 1;
+            if (closing_ || transportClosed_) {
+                break;
+            }
         }
         if (start > 0) {
             readBuffer_.erase(0, start);
@@ -840,6 +874,52 @@ struct IrcClient::Impl {
         }
     }
 
+    void cancelWatchdogTimer() {
+        if (watchdogTimer_.has_value()) {
+            watchdogTimer_->cancel();
+        }
+    }
+
+    void armWatchdogTimer() {
+        const auto deadline = watchdog_.nextDeadline();
+        if (!deadline.has_value() || !watchdogTimer_.has_value()) {
+            return;
+        }
+        watchdogTimer_->expires_at(*deadline);
+        watchdogTimer_->async_wait([this](const asio::error_code &error) {
+            if (error || closing_ || transportClosed_) {
+                return;
+            }
+            onWatchdogTimeout();
+        });
+    }
+
+    void onWatchdogTimeout() {
+        const auto decision = watchdog_.poll(std::chrono::steady_clock::now());
+        if (decision.action == irc::core::WatchdogAction::SendPing) {
+            enqueueMessages({irc::proto::Message{{}, std::nullopt, "PING", {decision.token}}});
+            armWatchdogTimer();
+            return;
+        }
+        if (decision.action == irc::core::WatchdogAction::TimedOut) {
+            handleTransportClosed(/*reason=*/"Ping timeout");
+            return;
+        }
+        armWatchdogTimer();
+    }
+
+    void updateWatchdogAfterLine() {
+        const auto now = std::chrono::steady_clock::now();
+        if (watchdog_.active()) {
+            watchdog_.onActivity(now);
+            armWatchdogTimer();
+        } else if (session_.has_value() &&
+                   session_->state() == irc::core::ConnectionState::Registered) {
+            watchdog_.start(now);
+            armWatchdogTimer();
+        }
+    }
+
     void handleIncomingLine(std::string_view line) {
         if (!session_.has_value()) {
             return;
@@ -849,6 +929,11 @@ struct IrcClient::Impl {
             return;
         }
         auto replies = session_->onMessage(*parsed);
+        if (const auto errorReason = session_->takeServerErrorReason()) {
+            handleTransportClosed(*errorReason);
+            return;
+        }
+        updateWatchdogAfterLine();
         if (const auto mentionedChannel = session_->takeMentionChannel()) {
             recordMention(*mentionedChannel);
         }
@@ -868,7 +953,9 @@ struct IrcClient::Impl {
         transportClosed_ = true;
         disconnectAfterFlush_ = false;
         cancelMentionTimer();
+        cancelWatchdogTimer();
         mentionTracker_.clear();
+        watchdog_.stop();
         closeTransport();
         if (!writeInFlight_) {
             outboundQueue_.clear();
@@ -897,7 +984,9 @@ struct IrcClient::Impl {
         transportClosed_ = true;
         disconnectAfterFlush_ = false;
         cancelMentionTimer();
+        cancelWatchdogTimer();
         mentionTracker_.clear();
+        watchdog_.stop();
         closeTransport();
         if (session_.has_value()) {
             session_->onDisconnected();
@@ -927,6 +1016,7 @@ struct IrcClient::Impl {
 
     std::optional<irc::core::Session> session_;
     irc::core::MentionTracker mentionTracker_;
+    irc::core::ConnectionWatchdog watchdog_;
     std::vector<std::string> autoJoin_;
     bool autoJoinSent_ = false;
     std::array<char, readChunkSize> readChunk_{};
@@ -939,6 +1029,7 @@ struct IrcClient::Impl {
 
     asio::io_context ioContext_;
     std::optional<asio::steady_timer> mentionTimer_;
+    std::optional<asio::steady_timer> watchdogTimer_;
     std::optional<WorkGuard> workGuard_;
     std::optional<asio::ssl::context> sslContext_;
     std::optional<TransportStream> transport_;

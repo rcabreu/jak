@@ -94,6 +94,7 @@ class Session {
     [[nodiscard]] std::vector<irc::proto::Message> onConnected();
     [[nodiscard]] std::vector<irc::proto::Message> onMessage(const irc::proto::Message &message);
     [[nodiscard]] std::optional<std::string> takeMentionChannel();
+    [[nodiscard]] std::optional<std::string> takeServerErrorReason();
     void onDisconnected(std::string_view reason = "");
     void appendLocalNotice(std::string_view text);
 
@@ -245,6 +246,7 @@ class Session {
     std::size_t activeWindowIndex_ = 0;
     std::map<std::string, TextBuffer> buffers_;
     std::optional<std::string> pendingMentionChannel_;
+    std::optional<std::string> pendingServerError_;
 };
 
 }

@@ -251,6 +251,15 @@ ftxui::Element renderStatusSegment(std::string_view value, const Theme &theme) {
     });
 }
 
+ftxui::Element renderConnectionSegment(ConnectionState state, const Theme &theme) {
+    const std::string_view label = connectionStateLabel(state);
+    if (state == ConnectionState::Disconnected) {
+        return ftxui::text("[" + std::string(label) + "]") | ftxui::bold |
+               ftxui::color(ftxui::Color::White) | ftxui::bgcolor(ftxui::Color::Red);
+    }
+    return renderStatusSegment(label, theme);
+}
+
 ftxui::Element renderMentionBadge(std::string_view channel) {
     return ftxui::text("[PING " + std::string(channel) + "]") | ftxui::bold |
            ftxui::color(ftxui::Color::Black) | ftxui::bgcolor(ftxui::Color::DarkOrange);
@@ -261,7 +270,6 @@ ftxui::Element renderStatusBar(const ViewState &state, std::size_t clampedScroll
     const std::string_view nick = fallback(state.nick, /*defaultValue=*/"none");
     const std::string_view target = fallback(state.activeTarget, /*defaultValue=*/"status");
     const std::string_view server = fallback(state.serverName, /*defaultValue=*/"offline");
-    const std::string_view connState = connectionStateLabel(state.connectionState);
     const std::string clockSegment = "[" + std::string(clock) + "]";
     const std::string windowTarget =
         formatWindowTarget(state.windowNumber, target, state.channelModes);
@@ -275,7 +283,7 @@ ftxui::Element renderStatusBar(const ViewState &state, std::size_t clampedScroll
         ftxui::text(" "),
         renderStatusSegment(server, state.theme),
         ftxui::text(" "),
-        renderStatusSegment(connState, state.theme),
+        renderConnectionSegment(state.connectionState, state.theme),
         ftxui::filler(),
     });
     if (clampedScroll == 0 && state.mentionChannel.empty()) {
