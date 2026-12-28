@@ -1,10 +1,12 @@
 #include <irc/app/cli.hpp>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <iostream>
 #include <optional>
 #include <span>
 #include <string>
@@ -14,8 +16,14 @@
 #include <variant>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <cstdio>
+#include <memory>
+#endif
+
 #include <irc/core/command.hpp>
 #include <irc/core/session.hpp>
+#include <irc/tui/clipboard.hpp>
 #include <irc/tui/theme.hpp>
 
 namespace irc::app {
@@ -284,8 +292,63 @@ std::string_view actionErrorMessage(irc::core::ActionError error) {
     return "Command failed";
 }
 
-bool handleSubmitInput(IrcClient &client, std::string_view text) {
+bool writeOsc52ToStdout(std::string_view text) {
+    const std::string sequence = irc::tui::formatOsc52Copy(text);
+    if (sequence.empty()) {
+        return false;
+    }
+    std::cout << sequence << std::flush;
+    return static_cast<bool>(std::cout);
+}
+
+#if defined(__APPLE__)
+struct PipeCloser {
+    void operator()(std::FILE *stream) const noexcept {
+        if (stream != nullptr) {
+            (void)::pclose(stream);
+        }
+    }
+};
+
+bool writeToPbcopy(std::string_view text) {
+    std::unique_ptr<std::FILE, PipeCloser> pipe(
+        ::popen(/*command=*/"pbcopy 2>/dev/null", /*mode=*/"w"));
+    if (!pipe) {
+        return false;
+    }
+    const std::size_t written = std::fwrite(text.data(), /*size=*/1, text.size(), pipe.get());
+    const bool flushed = std::fflush(pipe.get()) == 0;
+    const int status = ::pclose(pipe.release());
+    return written == text.size() && flushed && status == 0;
+}
+#endif
+
+std::string formatCopySuccessNotice(std::size_t copiedCount) {
+    return "Copied " + std::to_string(copiedCount) +
+           (copiedCount == 1 ? " line to clipboard" : " lines to clipboard");
+}
+
+bool handleCopyCommand(IrcClient &client, const irc::core::CopyCommand &cmd,
+                       const ClipboardWriter &copyWriter) {
+    const auto lines = client.bufferLines(client.activeWindow().target);
+    const std::size_t copiedCount = std::min(cmd.count, lines.size());
+    if (copiedCount == 0) {
+        client.appendLocalNotice(/*text=*/"Nothing to copy in active window");
+        return false;
+    }
+    const std::string payload = joinRecentLines(lines, copiedCount);
+    const bool ok = copyWriter ? copyWriter(payload) : copyToSystemClipboard(payload);
+    client.appendLocalNotice(ok ? formatCopySuccessNotice(copiedCount)
+                                : std::string("Failed to copy to clipboard"));
+    return false;
+}
+
+bool handleSubmitInput(IrcClient &client, std::string_view text,
+                       const ClipboardWriter &copyWriter) {
     const auto parsed = irc::core::parseUserCommand(text);
+    if (parsed.has_value() && std::holds_alternative<irc::core::CopyCommand>(*parsed)) {
+        return handleCopyCommand(client, std::get<irc::core::CopyCommand>(*parsed), copyWriter);
+    }
     const bool isQuit =
         parsed.has_value() && std::holds_alternative<irc::core::QuitCommand>(*parsed);
     const auto status = client.executeInput(text);
@@ -396,16 +459,47 @@ std::string cliUsageText() {
            "  Alt+1..9                  Select window by number\n"
            "  Up / Down                 Navigate input history\n"
            "  Tab                       Complete nickname in current channel\n"
+           "  /copy [N]                 Copy last N lines (default 1) to clipboard\n"
+           "  Mouse drag                Select text natively in terminal\n"
            "  Ctrl+C or /quit           Disconnect and exit\n";
 }
 
-bool dispatchUiAction(IrcClient &client, const irc::tui::UiAction &action) {
+std::string joinRecentLines(const std::vector<std::string> &lines, std::size_t count) {
+    if (lines.empty() || count == 0) {
+        return {};
+    }
+    const std::size_t take = std::min(count, lines.size());
+    const std::size_t start = lines.size() - take;
+    std::string joined;
+    for (std::size_t index = start; index < lines.size(); ++index) {
+        if (index > start) {
+            joined.push_back('\n');
+        }
+        joined += lines[index];
+    }
+    return joined;
+}
+
+bool copyToSystemClipboard(std::string_view text) {
+    if (text.empty()) {
+        return false;
+    }
+#if defined(__APPLE__)
+    if (writeToPbcopy(text)) {
+        return true;
+    }
+#endif
+    return writeOsc52ToStdout(text);
+}
+
+bool dispatchUiAction(IrcClient &client, const irc::tui::UiAction &action,
+                      ClipboardWriter copyWriter) {
     if (action.kind == irc::tui::UiActionKind::Quit) {
         client.disconnect();
         return true;
     }
     if (action.kind == irc::tui::UiActionKind::SubmitInput) {
-        return handleSubmitInput(client, action.text);
+        return handleSubmitInput(client, action.text, copyWriter);
     }
     if (!dispatchScrollAction(client, action)) {
         dispatchWindowAction(client, action);

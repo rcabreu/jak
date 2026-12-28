@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -46,8 +47,15 @@ parseCliArgs(std::span<const std::string_view> args);
 
 [[nodiscard]] std::expected<AppConfig, CliError> resolveAppConfig(const CliOptions &options);
 
+using ClipboardWriter = std::function<bool(std::string_view text)>;
+
 [[nodiscard]] std::string cliUsageText();
 
-[[nodiscard]] bool dispatchUiAction(IrcClient &client, const irc::tui::UiAction &action);
+[[nodiscard]] std::string joinRecentLines(const std::vector<std::string> &lines, std::size_t count);
+
+[[nodiscard]] bool copyToSystemClipboard(std::string_view text);
+
+[[nodiscard]] bool dispatchUiAction(IrcClient &client, const irc::tui::UiAction &action,
+                                    ClipboardWriter copyWriter = {});
 
 }

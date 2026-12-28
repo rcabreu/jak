@@ -696,6 +696,9 @@ std::expected<ActionResult, ActionError> Session::executeInput(std::string_view 
             [this](const WhoisCommand &cmd) {
                 return executeWhois(cmd.nick, asOptionalView(cmd.server));
             },
+            [](const CopyCommand &) -> std::expected<ActionResult, ActionError> {
+                return ActionResult{{}, false};
+            },
         },
         *parsed);
 }

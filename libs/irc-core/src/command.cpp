@@ -2,11 +2,13 @@
 #include <irc/core/session.hpp>
 
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <expected>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -189,8 +191,34 @@ ParseResult parseWhoisCommand(std::string_view args) {
     return WhoisCommand{std::string(second), std::string(first)};
 }
 
+constexpr std::size_t maxCopyLines = 1000;
+
+bool isValidCopyCount(std::size_t count) { return count >= 1 && count <= maxCopyLines; }
+
+std::optional<std::size_t> parseCopyCount(std::string_view text) {
+    std::size_t count = 0;
+    const auto *end = text.data() + text.size();
+    const auto [ptr, ec] = std::from_chars(text.data(), end, count);
+    if (ec != std::errc{} || ptr != end) {
+        return std::nullopt;
+    }
+    return count;
+}
+
+ParseResult parseCopyCommand(std::string_view args) {
+    const std::string_view trimmed = trimSpaces(args);
+    if (trimmed.empty()) {
+        return CopyCommand{1};
+    }
+    const auto count = parseCopyCount(trimmed);
+    if (!count.has_value() || !isValidCopyCount(*count)) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return CopyCommand{*count};
+}
+
 ParseResult parseSlashCommand(std::string_view input) {
-    constexpr std::array<CommandEntry, 14> commands{{
+    constexpr std::array<CommandEntry, 15> commands{{
         {"join", parseJoinCommand},
         {"part", parsePartCommand},
         {"msg", parseMsgCommand},
@@ -205,6 +233,7 @@ ParseResult parseSlashCommand(std::string_view input) {
         {"ctcp", parseCtcpCommand},
         {"whois", parseWhoisCommand},
         {"wi", parseWhoisCommand},
+        {"copy", parseCopyCommand},
     }};
     const std::string_view body = input.substr(1);
     const std::size_t spacePos = body.find(' ');
