@@ -52,6 +52,8 @@ enum class ConnectError {
     TlsHandshakeFailed,
 };
 
+using DnsResolver = std::function<std::vector<std::string>(std::string_view host)>;
+
 class IrcClient {
   public:
     IrcClient();
@@ -63,7 +65,12 @@ class IrcClient {
     IrcClient &operator=(IrcClient &&) = delete;
 
     [[nodiscard]] std::expected<void, ConnectError> connect(ConnectConfig config);
+    [[nodiscard]] std::expected<void, ConnectError>
+    switchServer(std::string_view host, std::optional<std::uint16_t> port = std::nullopt,
+                 bool tls = false);
     void disconnect();
+    void setDnsResolver(DnsResolver resolver);
+    void resolveDnsHost(std::string_view host);
 
     [[nodiscard]] std::expected<void, irc::core::CommandError> join(std::string_view channel);
     [[nodiscard]] std::expected<void, irc::core::CommandError> sendPrivmsg(std::string_view target,

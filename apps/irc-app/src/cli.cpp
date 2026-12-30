@@ -343,11 +343,37 @@ bool handleCopyCommand(IrcClient &client, const irc::core::CopyCommand &cmd,
     return false;
 }
 
+bool handleServerCommand(IrcClient &client, const irc::core::ServerCommand &cmd) {
+    const auto connected = client.switchServer(cmd.host, cmd.port, cmd.tls);
+    if (!connected.has_value()) {
+        client.appendLocalNotice("Failed to connect to " + cmd.host);
+    }
+    return false;
+}
+
+bool handleLocalSubmitCommand(IrcClient &client, const irc::core::UserCommand &cmd,
+                              const ClipboardWriter &copyWriter) {
+    if (const auto *copyCmd = std::get_if<irc::core::CopyCommand>(&cmd)) {
+        (void)handleCopyCommand(client, *copyCmd, copyWriter);
+        return true;
+    }
+    if (const auto *serverCmd = std::get_if<irc::core::ServerCommand>(&cmd)) {
+        (void)handleServerCommand(client, *serverCmd);
+        return true;
+    }
+    if (const auto *dnsCmd = std::get_if<irc::core::DnsCommand>(&cmd);
+        dnsCmd != nullptr && irc::core::isHostnameOrAddress(dnsCmd->target)) {
+        client.resolveDnsHost(dnsCmd->target);
+        return true;
+    }
+    return false;
+}
+
 bool handleSubmitInput(IrcClient &client, std::string_view text,
                        const ClipboardWriter &copyWriter) {
     const auto parsed = irc::core::parseUserCommand(text);
-    if (parsed.has_value() && std::holds_alternative<irc::core::CopyCommand>(*parsed)) {
-        return handleCopyCommand(client, std::get<irc::core::CopyCommand>(*parsed), copyWriter);
+    if (parsed.has_value() && handleLocalSubmitCommand(client, *parsed, copyWriter)) {
+        return false;
     }
     const bool isQuit =
         parsed.has_value() && std::holds_alternative<irc::core::QuitCommand>(*parsed);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <deque>
 #include <expected>
 #include <irc/core/buffer.hpp>
 #include <irc/core/channel.hpp>
@@ -65,7 +66,16 @@ struct ActionResult {
     bool operator==(const ActionResult &) const = default;
 };
 
+struct DnsLookupRequest {
+    std::string nick;
+    std::string host;
+    bool operator==(const DnsLookupRequest &) const = default;
+};
+
 [[nodiscard]] std::string toAsciiLower(std::string_view value);
+[[nodiscard]] bool isHostnameOrAddress(std::string_view target);
+[[nodiscard]] std::optional<std::string> extractUserhostHost(std::string_view reply,
+                                                             std::string_view nick);
 
 class Session {
   public:
@@ -78,6 +88,7 @@ class Session {
     [[nodiscard]] const std::string &clientVersion() const;
 
     [[nodiscard]] ConnectionState state() const;
+    [[nodiscard]] bool isAway() const;
     [[nodiscard]] SaslState saslState() const;
     [[nodiscard]] std::size_t scrollbackLimit() const;
     [[nodiscard]] const Identity &identity() const;
@@ -96,6 +107,7 @@ class Session {
     [[nodiscard]] std::vector<irc::proto::Message> onMessage(const irc::proto::Message &message);
     [[nodiscard]] std::optional<std::string> takeMentionChannel();
     [[nodiscard]] std::optional<std::string> takeServerErrorReason();
+    [[nodiscard]] std::optional<DnsLookupRequest> takeDnsLookup();
     void onDisconnected(std::string_view reason = "");
     void appendLocalNotice(std::string_view text);
     void appendBannerLines(const std::vector<BannerLine> &lines);
@@ -184,6 +196,13 @@ class Session {
     void handleWhoisEnd(const irc::proto::Message &message);
     void handleWhoisChannels(const irc::proto::Message &message);
     void handleWhoisAccount(const irc::proto::Message &message);
+    void handleRplAway(const irc::proto::Message &message);
+    void handleUserhost(const irc::proto::Message &message);
+    void handleUnaway(const irc::proto::Message &message);
+    void handleNowAway(const irc::proto::Message &message);
+    void handleListStart(const irc::proto::Message &message);
+    void handleListItem(const irc::proto::Message &message);
+    void handleListEnd(const irc::proto::Message &message);
     void handleNamReply(const irc::proto::Message &message);
     void handleEndOfNames(const irc::proto::Message &message);
     void handleRplTopic(const irc::proto::Message &message);
@@ -233,6 +252,24 @@ class Session {
     executeCtcp(std::string_view target, std::string_view command, std::string_view params) const;
     [[nodiscard]] std::expected<ActionResult, ActionError>
     executeWhois(std::string_view nick, std::optional<std::string_view> server) const;
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeDisconnect(std::optional<std::string_view> reason) const;
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeAway(std::optional<std::string_view> reason) const;
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeList(std::optional<std::string_view> filter) const;
+    [[nodiscard]] std::expected<ActionResult, ActionError> executeDns(std::string_view target);
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeKick(std::optional<std::string_view> channel, std::string_view nick,
+                std::optional<std::string_view> reason) const;
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeBan(std::optional<std::string_view> channel, std::string_view target) const;
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeKickBan(std::optional<std::string_view> channel, std::string_view nick,
+                   std::optional<std::string_view> reason) const;
+    [[nodiscard]] std::expected<ActionResult, ActionError>
+    executeVoiceMode(std::optional<std::string_view> channel, std::string_view nick,
+                     std::string_view modeSpec) const;
 
     Identity identity_;
     std::string clientVersion_ = std::string(defaultClientVersion);
@@ -249,6 +286,9 @@ class Session {
     std::map<std::string, TextBuffer> buffers_;
     std::optional<std::string> pendingMentionChannel_;
     std::optional<std::string> pendingServerError_;
+    std::deque<std::string> pendingDnsNicks_;
+    std::optional<DnsLookupRequest> pendingDnsLookup_;
+    bool isAway_ = false;
 };
 
 }

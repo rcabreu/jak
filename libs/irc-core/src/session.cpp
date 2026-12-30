@@ -392,6 +392,33 @@ std::string joinNumericParams(const std::vector<std::string> &params) {
     return joined;
 }
 
+std::string formatBanMask(std::string_view target) {
+    if (target.find('!') != std::string_view::npos || target.find('@') != std::string_view::npos) {
+        return std::string(target);
+    }
+    return std::string(target) + "!*@*";
+}
+
+std::optional<std::string> parseUserhostEntry(std::string_view token, std::string_view nick) {
+    const std::size_t eqPos = token.find('=');
+    if (eqPos == std::string_view::npos || eqPos == 0) {
+        return std::nullopt;
+    }
+    std::string_view entryNick = token.substr(0, eqPos);
+    if (!entryNick.empty() && entryNick.back() == '*') {
+        entryNick.remove_suffix(1);
+    }
+    if (!equalsAsciiIgnoreCase(entryNick, nick)) {
+        return std::nullopt;
+    }
+    const std::string_view userHost = token.substr(eqPos + 1);
+    const std::size_t atPos = userHost.find('@');
+    if (atPos == std::string_view::npos || atPos + 1 >= userHost.size()) {
+        return std::nullopt;
+    }
+    return std::string(userHost.substr(atPos + 1));
+}
+
 }
 
 std::string toAsciiLower(std::string_view value) {
@@ -401,6 +428,31 @@ std::string toAsciiLower(std::string_view value) {
         result.push_back(asciiLowerChar(character));
     }
     return result;
+}
+
+bool isHostnameOrAddress(std::string_view target) {
+    return target.find('.') != std::string_view::npos || target.find(':') != std::string_view::npos;
+}
+
+std::optional<std::string> extractUserhostHost(std::string_view reply, std::string_view nick) {
+    std::size_t pos = 0;
+    while (pos < reply.size()) {
+        while (pos < reply.size() && reply[pos] == ' ') {
+            ++pos;
+        }
+        if (pos >= reply.size()) {
+            break;
+        }
+        const std::size_t nextSpace = reply.find(' ', pos);
+        const std::string_view token = nextSpace == std::string_view::npos
+                                           ? reply.substr(pos)
+                                           : reply.substr(pos, nextSpace - pos);
+        if (auto host = parseUserhostEntry(token, nick)) {
+            return host;
+        }
+        pos = nextSpace == std::string_view::npos ? reply.size() : nextSpace + 1;
+    }
+    return std::nullopt;
 }
 
 Session::Session(Identity identity, std::optional<SaslCredentials> sasl,
@@ -414,6 +466,8 @@ void Session::setClientVersion(std::string version) { clientVersion_ = std::move
 const std::string &Session::clientVersion() const { return clientVersion_; }
 
 ConnectionState Session::state() const { return state_; }
+
+bool Session::isAway() const { return isAway_; }
 
 SaslState Session::saslState() const { return saslState_; }
 
@@ -482,6 +536,9 @@ Session::onConnected(const std::vector<BannerLine> &startupBanner) {
     buffers_.clear();
     pendingMentionChannel_.reset();
     pendingServerError_.reset();
+    pendingDnsNicks_.clear();
+    pendingDnsLookup_.reset();
+    isAway_ = false;
     resetWindows();
     appendBannerLines(startupBanner);
     saslAdvertised_ = false;
@@ -528,15 +585,24 @@ std::optional<std::string> Session::takeServerErrorReason() {
     return reason;
 }
 
+std::optional<DnsLookupRequest> Session::takeDnsLookup() {
+    std::optional<DnsLookupRequest> request = std::move(pendingDnsLookup_);
+    pendingDnsLookup_.reset();
+    return request;
+}
+
 void Session::onDisconnected(std::string_view reason) {
     if (state_ == ConnectionState::Disconnected) {
         return;
     }
     state_ = ConnectionState::Disconnected;
+    isAway_ = false;
     joinedChannels_.clear();
     channels_.clear();
     pendingMentionChannel_.reset();
     pendingServerError_.reset();
+    pendingDnsNicks_.clear();
+    pendingDnsLookup_.reset();
     const std::string disconnectText = formatDisconnectText(reason);
     appendToBuffer(statusTarget, BufferEntry{EntryKind::System, "", disconnectText});
     markActivityIfInactive(/*index=*/0);
@@ -751,6 +817,32 @@ std::expected<ActionResult, ActionError> Session::executeInput(std::string_view 
             [](const CopyCommand &) -> std::expected<ActionResult, ActionError> {
                 return ActionResult{{}, false};
             },
+            [](const ServerCommand &) -> std::expected<ActionResult, ActionError> {
+                return ActionResult{{}, false};
+            },
+            [this](const DisconnectCommand &cmd) {
+                return executeDisconnect(asOptionalView(cmd.reason));
+            },
+            [this](const AwayCommand &cmd) { return executeAway(asOptionalView(cmd.reason)); },
+            [this](const ListCommand &cmd) { return executeList(asOptionalView(cmd.filter)); },
+            [this](const DnsCommand &cmd) { return executeDns(cmd.target); },
+            [this](const KickCommand &cmd) {
+                return executeKick(asOptionalView(cmd.channel), cmd.nick,
+                                   asOptionalView(cmd.reason));
+            },
+            [this](const BanCommand &cmd) {
+                return executeBan(asOptionalView(cmd.channel), cmd.target);
+            },
+            [this](const KickBanCommand &cmd) {
+                return executeKickBan(asOptionalView(cmd.channel), cmd.nick,
+                                      asOptionalView(cmd.reason));
+            },
+            [this](const VoiceCommand &cmd) {
+                return executeVoiceMode(asOptionalView(cmd.channel), cmd.nick, /*modeSpec=*/"+v");
+            },
+            [this](const DevoiceCommand &cmd) {
+                return executeVoiceMode(asOptionalView(cmd.channel), cmd.nick, /*modeSpec=*/"-v");
+            },
         },
         *parsed);
 }
@@ -920,7 +1012,7 @@ void Session::handleSessionEvent(const irc::proto::Message &message) {
         std::string_view command;
         Handler handler;
     };
-    constexpr std::array<HandlerEntry, 23> handlers{{
+    constexpr std::array<HandlerEntry, 30> handlers{{
         {"001", &Session::handleWelcome},       {"JOIN", &Session::handleJoin},
         {"PART", &Session::handlePart},         {"NOTICE", &Session::handleNotice},
         {"ERROR", &Session::handleError},       {"353", &Session::handleNamReply},
@@ -928,11 +1020,14 @@ void Session::handleSessionEvent(const irc::proto::Message &message) {
         {"331", &Session::handleRplNoTopic},    {"TOPIC", &Session::handleTopic},
         {"324", &Session::handleChannelModeIs}, {"MODE", &Session::handleMode},
         {"NICK", &Session::handleNick},         {"QUIT", &Session::handleQuit},
-        {"KICK", &Session::handleKick},         {"311", &Session::handleWhoisUser},
+        {"KICK", &Session::handleKick},         {"301", &Session::handleRplAway},
+        {"302", &Session::handleUserhost},      {"305", &Session::handleUnaway},
+        {"306", &Session::handleNowAway},       {"311", &Session::handleWhoisUser},
         {"312", &Session::handleWhoisServer},   {"313", &Session::handleWhoisText},
         {"317", &Session::handleWhoisIdle},     {"318", &Session::handleWhoisEnd},
-        {"319", &Session::handleWhoisChannels}, {"330", &Session::handleWhoisAccount},
-        {"671", &Session::handleWhoisText},
+        {"319", &Session::handleWhoisChannels}, {"321", &Session::handleListStart},
+        {"322", &Session::handleListItem},      {"323", &Session::handleListEnd},
+        {"330", &Session::handleWhoisAccount},  {"671", &Session::handleWhoisText},
     }};
     for (const auto &entry : handlers) {
         if (entry.command == message.command) {
@@ -1180,6 +1275,66 @@ void Session::handleWhoisAccount(const irc::proto::Message &message) {
     }
     appendActiveNotice(std::string(senderView(message.prefix)),
                        whoisPrefix(message.params[1]) + "account: " + message.params[2]);
+}
+
+void Session::handleRplAway(const irc::proto::Message &message) {
+    if (message.params.size() < 3) {
+        return;
+    }
+    appendActiveNotice(serverName_, "[AWAY] " + message.params[1] + ": " + message.params[2]);
+}
+
+void Session::handleUserhost(const irc::proto::Message &message) {
+    if (pendingDnsNicks_.empty()) {
+        return;
+    }
+    const std::string nick = std::move(pendingDnsNicks_.front());
+    pendingDnsNicks_.pop_front();
+    const std::string_view reply =
+        message.params.size() >= 2 ? std::string_view(message.params[1]) : std::string_view{};
+    const auto host = extractUserhostHost(reply, nick);
+    if (!host.has_value()) {
+        appendActiveNotice(serverName_, "DNS: No such nick " + nick);
+        return;
+    }
+    pendingDnsLookup_ = DnsLookupRequest{nick, *host};
+}
+
+void Session::handleUnaway(const irc::proto::Message &message) {
+    isAway_ = false;
+    const auto param = optionalNonEmptyParam(message.params, /*index=*/1);
+    const std::string text =
+        param.has_value() ? std::string(*param) : "You are no longer marked as being away";
+    appendActiveNotice(serverName_, text);
+}
+
+void Session::handleNowAway(const irc::proto::Message &message) {
+    isAway_ = true;
+    const auto param = optionalNonEmptyParam(message.params, /*index=*/1);
+    const std::string text =
+        param.has_value() ? std::string(*param) : "You have been marked as being away";
+    appendActiveNotice(serverName_, text);
+}
+
+void Session::handleListStart(const irc::proto::Message &) {
+    appendActiveNotice(serverName_, /*text=*/"Channel list:");
+}
+
+void Session::handleListItem(const irc::proto::Message &message) {
+    if (message.params.size() < 3) {
+        return;
+    }
+    std::string line = "LIST " + message.params[1] + " (" + message.params[2] + ")";
+    if (message.params.size() >= 4 && !message.params[3].empty()) {
+        line += ": " + message.params[3];
+    }
+    appendActiveNotice(serverName_, std::move(line));
+}
+
+void Session::handleListEnd(const irc::proto::Message &message) {
+    const auto param = optionalNonEmptyParam(message.params, /*index=*/1);
+    const std::string text = param.has_value() ? std::string(*param) : "End of /LIST";
+    appendActiveNotice(serverName_, text);
 }
 
 void Session::handleNamReply(const irc::proto::Message &message) {
@@ -1591,6 +1746,147 @@ Session::executeWhois(std::string_view nick, std::optional<std::string_view> ser
         return std::unexpected(mapCommandError(message.error()));
     }
     return ActionResult{{*message}, false};
+}
+
+std::expected<ActionResult, ActionError>
+Session::executeDisconnect(std::optional<std::string_view> reason) const {
+    if (!isActiveState(state_)) {
+        return std::unexpected(ActionError::NotRegistered);
+    }
+    if (state_ == ConnectionState::Registering) {
+        return ActionResult{{}, true};
+    }
+    const auto message = quit(reason);
+    if (!message.has_value()) {
+        return std::unexpected(mapCommandError(message.error()));
+    }
+    return ActionResult{{*message}, true};
+}
+
+std::expected<ActionResult, ActionError>
+Session::executeAway(std::optional<std::string_view> reason) const {
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(ActionError::NotRegistered);
+    }
+    if (!isValidOptionalReason(reason)) {
+        return std::unexpected(ActionError::InvalidText);
+    }
+    std::vector<std::string> params;
+    if (reason.has_value()) {
+        params.emplace_back(*reason);
+    }
+    return ActionResult{{irc::proto::Message{{}, std::nullopt, "AWAY", std::move(params)}}, false};
+}
+
+std::expected<ActionResult, ActionError>
+Session::executeList(std::optional<std::string_view> filter) const {
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(ActionError::NotRegistered);
+    }
+    if (!isValidOptionalTarget(filter)) {
+        return std::unexpected(ActionError::InvalidTarget);
+    }
+    std::vector<std::string> params;
+    if (filter.has_value()) {
+        params.emplace_back(*filter);
+    }
+    return ActionResult{{irc::proto::Message{{}, std::nullopt, "LIST", std::move(params)}}, false};
+}
+
+std::expected<ActionResult, ActionError> Session::executeDns(std::string_view target) {
+    if (isHostnameOrAddress(target)) {
+        return ActionResult{{}, false};
+    }
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(ActionError::NotRegistered);
+    }
+    if (!isValidTarget(target)) {
+        return std::unexpected(ActionError::InvalidTarget);
+    }
+    pendingDnsNicks_.emplace_back(target);
+    return ActionResult{{irc::proto::Message{{}, std::nullopt, "USERHOST", {std::string(target)}}},
+                        false};
+}
+
+std::expected<ActionResult, ActionError>
+Session::executeKick(std::optional<std::string_view> channel, std::string_view nick,
+                     std::optional<std::string_view> reason) const {
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(ActionError::NotRegistered);
+    }
+    const std::string_view targetChannel =
+        channel.has_value() ? *channel : std::string_view(windows_[activeWindowIndex_].target);
+    if (!isValidChannel(targetChannel)) {
+        return std::unexpected(ActionError::InvalidChannel);
+    }
+    if (!isValidTarget(nick)) {
+        return std::unexpected(ActionError::InvalidTarget);
+    }
+    if (!isValidOptionalReason(reason)) {
+        return std::unexpected(ActionError::InvalidText);
+    }
+    std::vector<std::string> params{std::string(targetChannel), std::string(nick)};
+    if (reason.has_value()) {
+        params.emplace_back(*reason);
+    }
+    return ActionResult{{irc::proto::Message{{}, std::nullopt, "KICK", std::move(params)}}, false};
+}
+
+std::expected<ActionResult, ActionError>
+Session::executeBan(std::optional<std::string_view> channel, std::string_view target) const {
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(ActionError::NotRegistered);
+    }
+    const std::string_view targetChannel =
+        channel.has_value() ? *channel : std::string_view(windows_[activeWindowIndex_].target);
+    if (!isValidChannel(targetChannel)) {
+        return std::unexpected(ActionError::InvalidChannel);
+    }
+    if (!isValidTarget(target)) {
+        return std::unexpected(ActionError::InvalidTarget);
+    }
+    return ActionResult{
+        {irc::proto::Message{
+            {}, std::nullopt, "MODE", {std::string(targetChannel), "+b", formatBanMask(target)}}},
+        false};
+}
+
+std::expected<ActionResult, ActionError>
+Session::executeKickBan(std::optional<std::string_view> channel, std::string_view nick,
+                        std::optional<std::string_view> reason) const {
+    const auto banResult = executeBan(channel, nick);
+    if (!banResult.has_value()) {
+        return std::unexpected(banResult.error());
+    }
+    const auto kickResult = executeKick(channel, nick, reason);
+    if (!kickResult.has_value()) {
+        return std::unexpected(kickResult.error());
+    }
+    std::vector<irc::proto::Message> outbound = banResult->outbound;
+    outbound.insert(outbound.end(), kickResult->outbound.begin(), kickResult->outbound.end());
+    return ActionResult{std::move(outbound), false};
+}
+
+std::expected<ActionResult, ActionError>
+Session::executeVoiceMode(std::optional<std::string_view> channel, std::string_view nick,
+                          std::string_view modeSpec) const {
+    if (state_ != ConnectionState::Registered) {
+        return std::unexpected(ActionError::NotRegistered);
+    }
+    const std::string_view targetChannel =
+        channel.has_value() ? *channel : std::string_view(windows_[activeWindowIndex_].target);
+    if (!isValidChannel(targetChannel)) {
+        return std::unexpected(ActionError::InvalidChannel);
+    }
+    if (!isValidTarget(nick)) {
+        return std::unexpected(ActionError::InvalidTarget);
+    }
+    return ActionResult{{irc::proto::Message{{},
+                                             std::nullopt,
+                                             "MODE",
+                                             {std::string(targetChannel), std::string(modeSpec),
+                                              std::string(nick)}}},
+                        false};
 }
 
 }

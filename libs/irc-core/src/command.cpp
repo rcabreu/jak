@@ -217,8 +217,196 @@ ParseResult parseCopyCommand(std::string_view args) {
     return CopyCommand{*count};
 }
 
+struct ParsedPort {
+    std::uint16_t port = 0;
+    bool tls = false;
+};
+
+std::optional<ParsedPort> parseServerPortToken(std::string_view token) {
+    if (token.empty()) {
+        return std::nullopt;
+    }
+    bool tls = false;
+    if (token.front() == '+') {
+        tls = true;
+        token.remove_prefix(1);
+    }
+    std::uint32_t value = 0;
+    const auto *end = token.data() + token.size();
+    const auto [ptr, ec] = std::from_chars(token.data(), end, value);
+    if (ec != std::errc{} || ptr != end || value < 1 || value > 65535) {
+        return std::nullopt;
+    }
+    return ParsedPort{static_cast<std::uint16_t>(value), tls};
+}
+
+ParseResult parseServerWithPortArg(std::string_view host, std::string_view portArg) {
+    if (host.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    if (portArg.empty()) {
+        return ServerCommand{std::string(host), std::nullopt, false};
+    }
+    const auto parsed = parseServerPortToken(portArg);
+    if (!parsed.has_value()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return ServerCommand{std::string(host), parsed->port, parsed->tls};
+}
+
+ParseResult parseBracketedHostSpec(std::string_view token, std::string_view portArg) {
+    const std::size_t closePos = token.find(']');
+    if (closePos == std::string_view::npos || closePos <= 1) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    const std::string_view host = token.substr(/*pos=*/1, closePos - 1);
+    const std::string_view suffix = token.substr(closePos + 1);
+    if (suffix.empty()) {
+        return parseServerWithPortArg(host, portArg);
+    }
+    if (!portArg.empty() || suffix.front() != ':') {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    const auto parsed = parseServerPortToken(suffix.substr(/*pos=*/1));
+    if (!parsed.has_value()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return ServerCommand{std::string(host), parsed->port, parsed->tls};
+}
+
+ParseResult parseUnbracketedHostSpec(std::string_view token, std::string_view portArg) {
+    const std::size_t firstColon = token.find(':');
+    const std::size_t lastColon = token.rfind(':');
+    if (firstColon == std::string_view::npos || firstColon != lastColon) {
+        return parseServerWithPortArg(token, portArg);
+    }
+    if (!portArg.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    const std::string_view host = token.substr(/*pos=*/0, firstColon);
+    const auto parsed = parseServerPortToken(token.substr(firstColon + 1));
+    if (host.empty() || !parsed.has_value()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return ServerCommand{std::string(host), parsed->port, parsed->tls};
+}
+
+ParseResult parseServerCommand(std::string_view args) {
+    const auto [first, rest] = splitFirstToken(args);
+    if (first.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    const auto [second, extra] = splitFirstToken(rest);
+    if (!extra.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return first.front() == '[' ? parseBracketedHostSpec(first, second)
+                                : parseUnbracketedHostSpec(first, second);
+}
+
+ParseResult parseDisconnectCommand(std::string_view args) {
+    const std::string_view reason = trimLeadingSpaces(args);
+    if (reason.empty()) {
+        return DisconnectCommand{std::nullopt};
+    }
+    return DisconnectCommand{std::string(reason)};
+}
+
+ParseResult parseAwayCommand(std::string_view args) {
+    const std::string_view reason = trimLeadingSpaces(args);
+    if (reason.empty()) {
+        return AwayCommand{std::nullopt};
+    }
+    return AwayCommand{std::string(reason)};
+}
+
+ParseResult parseBackCommand(std::string_view) { return AwayCommand{std::nullopt}; }
+
+ParseResult parseListCommand(std::string_view args) {
+    const auto [filter, rest] = splitFirstToken(args);
+    if (filter.empty()) {
+        return ListCommand{std::nullopt};
+    }
+    return ListCommand{std::string(filter)};
+}
+
+ParseResult parseDnsCommand(std::string_view args) {
+    const auto [target, rest] = splitFirstToken(args);
+    if (target.empty()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return DnsCommand{std::string(target)};
+}
+
+struct ChannelTargetArgs {
+    std::optional<std::string> channel;
+    std::string target;
+    std::optional<std::string> reason;
+};
+
+std::optional<ChannelTargetArgs> parseChannelTargetArgs(std::string_view args) {
+    const auto [first, rest] = splitFirstToken(args);
+    if (first.empty()) {
+        return std::nullopt;
+    }
+    if (isChannelPrefix(first.front())) {
+        const auto [target, reason] = splitFirstToken(rest);
+        if (target.empty()) {
+            return std::nullopt;
+        }
+        const std::optional<std::string> optReason =
+            reason.empty() ? std::nullopt : std::optional<std::string>(std::string(reason));
+        return ChannelTargetArgs{std::string(first), std::string(target), optReason};
+    }
+    const std::optional<std::string> optReason =
+        rest.empty() ? std::nullopt : std::optional<std::string>(std::string(rest));
+    return ChannelTargetArgs{std::nullopt, std::string(first), optReason};
+}
+
+ParseResult parseKickCommand(std::string_view args) {
+    auto parsed = parseChannelTargetArgs(args);
+    if (!parsed.has_value()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return KickCommand{std::move(parsed->channel), std::move(parsed->target),
+                       std::move(parsed->reason)};
+}
+
+ParseResult parseBanCommand(std::string_view args) {
+    auto parsed = parseChannelTargetArgs(args);
+    if (!parsed.has_value()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return BanCommand{std::move(parsed->channel), std::move(parsed->target)};
+}
+
+ParseResult parseKickBanCommand(std::string_view args) {
+    auto parsed = parseChannelTargetArgs(args);
+    if (!parsed.has_value()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return KickBanCommand{std::move(parsed->channel), std::move(parsed->target),
+                          std::move(parsed->reason)};
+}
+
+ParseResult parseVoiceCommand(std::string_view args) {
+    auto parsed = parseChannelTargetArgs(args);
+    if (!parsed.has_value()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return VoiceCommand{std::move(parsed->channel), std::move(parsed->target)};
+}
+
+ParseResult parseDevoiceCommand(std::string_view args) {
+    auto parsed = parseChannelTargetArgs(args);
+    if (!parsed.has_value()) {
+        return std::unexpected(InputError::MissingArgument);
+    }
+    return DevoiceCommand{std::move(parsed->channel), std::move(parsed->target)};
+}
+
 ParseResult parseSlashCommand(std::string_view input) {
-    constexpr std::array<CommandEntry, 15> commands{{
+    constexpr std::array<CommandEntry, 26> commands{{
         {"join", parseJoinCommand},
         {"part", parsePartCommand},
         {"msg", parseMsgCommand},
@@ -234,6 +422,17 @@ ParseResult parseSlashCommand(std::string_view input) {
         {"whois", parseWhoisCommand},
         {"wi", parseWhoisCommand},
         {"copy", parseCopyCommand},
+        {"server", parseServerCommand},
+        {"disconnect", parseDisconnectCommand},
+        {"away", parseAwayCommand},
+        {"back", parseBackCommand},
+        {"list", parseListCommand},
+        {"dns", parseDnsCommand},
+        {"kick", parseKickCommand},
+        {"ban", parseBanCommand},
+        {"kb", parseKickBanCommand},
+        {"voice", parseVoiceCommand},
+        {"devoice", parseDevoiceCommand},
     }};
     const std::string_view body = input.substr(1);
     const std::size_t spacePos = body.find(' ');
