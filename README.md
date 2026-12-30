@@ -14,7 +14,7 @@
 
 ## Installation
 
-### Homebrew (macOS Apple Silicon)
+### Homebrew (macOS arm64, Linux x86_64, Linux arm64)
 
 ```bash
 brew install rcabreu/tap/jak
@@ -27,12 +27,13 @@ brew tap rcabreu/tap
 brew install jak
 ```
 
-### Prebuilt macOS binary
+### Prebuilt binaries (macOS and Linux)
 
-Download the latest macOS `arm64` archive from [GitHub Releases](https://github.com/rcabreu/jak/releases):
+Download the archive for your platform (`jak-0.1.0-macos-arm64.tar.gz`, `jak-0.1.0-linux-x86_64.tar.gz`, or `jak-0.1.0-linux-arm64.tar.gz`) from [GitHub Releases](https://github.com/rcabreu/jak/releases):
 
 ```bash
-tar -xzf jak-0.1.0-macos-arm64.tar.gz
+# Example (replace with your platform archive)
+tar -xzf jak-0.1.0-linux-x86_64.tar.gz
 ./jak --version
 ```
 
