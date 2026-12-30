@@ -7,6 +7,14 @@
 
 namespace irc::core {
 
+std::string plainTextOf(const BannerLine &line) {
+    std::string result;
+    for (const auto &span : line.spans) {
+        result += span.text;
+    }
+    return result;
+}
+
 std::string formatEntry(const BufferEntry &entry) {
     switch (entry.kind) {
     case EntryKind::Message:
@@ -17,6 +25,8 @@ std::string formatEntry(const BufferEntry &entry) {
         return "*** " + entry.sender + " has joined " + entry.text;
     case EntryKind::System:
         return "*** " + entry.text;
+    case EntryKind::Banner:
+        return entry.text;
     }
     return "*** " + entry.text;
 }

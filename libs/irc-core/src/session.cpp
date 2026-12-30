@@ -473,7 +473,8 @@ WindowInfo Session::activeWindow() const {
                       slot.nicklistOffset};
 }
 
-std::vector<irc::proto::Message> Session::onConnected() {
+std::vector<irc::proto::Message>
+Session::onConnected(const std::vector<BannerLine> &startupBanner) {
     state_ = ConnectionState::Registering;
     serverName_.clear();
     joinedChannels_.clear();
@@ -482,6 +483,7 @@ std::vector<irc::proto::Message> Session::onConnected() {
     pendingMentionChannel_.reset();
     pendingServerError_.reset();
     resetWindows();
+    appendBannerLines(startupBanner);
     saslAdvertised_ = false;
 
     std::vector<irc::proto::Message> handshake;
@@ -550,6 +552,13 @@ void Session::appendLocalNotice(std::string_view text) {
     }
     appendToBuffer(windows_[activeWindowIndex_].target,
                    BufferEntry{EntryKind::System, "", std::string(text)});
+}
+
+void Session::appendBannerLines(const std::vector<BannerLine> &lines) {
+    for (const auto &line : lines) {
+        appendToBuffer(statusTarget,
+                       BufferEntry{EntryKind::Banner, "", plainTextOf(line), line.spans});
+    }
 }
 
 std::expected<irc::proto::Message, CommandError> Session::join(std::string_view channel) const {
