@@ -2,8 +2,8 @@
 
 ## Current
 
-- **Last completed slice.** `017-connection-liveness` via PR #18, merged at `6961681` on 2026-12-28.
-- **Next slice.** `018-startup-banners` from `slices/BACKLOG.md` (followed by `019-bitchx-commands` and `020-jakrc-yaml`).
+- **Last completed slice.** `018-startup-banners` via PR #19, merged at `3f01204` on 2026-12-29.
+- **Next slice.** `019-bitchx-commands` from `slices/BACKLOG.md` (followed by `020-jakrc-yaml`).
 
 ## Completed slices
 
@@ -27,3 +27,4 @@
 | `015-nicklist-scroll` | #16 | `1639b5c` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 73/73 tests and 65 `[nicklist-scroll]` assertions passed |
 | `016-mention-alert` | #17 | `ed39ce6` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 78/78 tests and 64 `[mention-alert]` assertions passed |
 | `017-connection-liveness` | #18 | `6961681` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 84/84 tests and 82 `[liveness]` assertions passed |
+| `018-startup-banners` | #19 | `3f01204` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 87/87 tests and 238 `[banners]` assertions passed |
