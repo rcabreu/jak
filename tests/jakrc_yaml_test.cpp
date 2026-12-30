@@ -105,7 +105,7 @@ tls: true
     if (const char *home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
         const auto defaultPath = defaultJakrcPath();
         REQUIRE(defaultPath.has_value());
-        REQUIRE(*defaultPath == std::filesystem::path(home) / "jakrc");
+        REQUIRE(*defaultPath == std::filesystem::path(home) / ".jakrc");
     }
 
     const auto missingColon = parseJakrcYaml(/*yamlText=*/"not valid yaml");

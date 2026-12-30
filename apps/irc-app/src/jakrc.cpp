@@ -298,7 +298,7 @@ std::optional<std::filesystem::path> defaultJakrcPath() {
     if (home == nullptr || home[0] == '\0') {
         return std::nullopt;
     }
-    return std::filesystem::path(home) / "jakrc";
+    return std::filesystem::path(home) / ".jakrc";
 }
 
 std::expected<JakrcConfig, ConfigDiagnostic> parseJakrcYaml(std::string_view yamlText) {

@@ -1,8 +1,8 @@
-# 020 YAML ~/jakrc configuration and auto-creation
+# 020 YAML ~/.jakrc configuration and auto-creation
 
 ## Goal
 
-Introduce a YAML configuration file at `~/jakrc` storing the user's default `nickname`, `ident`, `realname`, and `server` (plus optional `port` and `tls`). When `~/jakrc` exists on startup, load it automatically to connect unless overridden by CLI flags; when `~/jakrc` does not yet exist, create it automatically after connecting to a server using the connected session's details.
+Introduce a YAML configuration file at `~/.jakrc` storing the user's default `nickname`, `ident`, `realname`, and `server` (plus optional `port` and `tls`). When `~/.jakrc` exists on startup, load it automatically to connect unless overridden by CLI flags; when `~/.jakrc` does not yet exist, create it automatically after connecting to a server using the connected session's details.
 
 ## Architecture and data shape
 
@@ -16,7 +16,7 @@ Introduce a YAML configuration file at `~/jakrc` storing the user's default `nic
      - `std::string server;`
      - `std::optional<std::uint16_t> port;`
      - `std::optional<bool> tls;`
-   - `[[nodiscard]] std::optional<std::filesystem::path> defaultJakrcPath();` returns `$HOME/jakrc` (or `std::nullopt` when `HOME` is unset/empty).
+   - `[[nodiscard]] std::optional<std::filesystem::path> defaultJakrcPath();` returns `$HOME/.jakrc` (or `std::nullopt` when `HOME` is unset/empty).
    - `[[nodiscard]] std::expected<JakrcConfig, ConfigDiagnostic> parseJakrcYaml(std::string_view yamlText);` parses flat YAML key-value mappings (`nickname`, `ident`, `realname`, `server`, `port`, `tls`) with comments, blank lines, optional `---`/`...` markers, single-quoted and double-quoted strings, integer port validation (`1..65535`), and boolean validation (`true`/`false`), returning typed `ConfigError::ParseError` or `ConfigError::InvalidValue` on malformed input.
    - `[[nodiscard]] std::string formatJakrcYaml(const JakrcConfig &config);` emits clean YAML with safe quoting for special characters.
    - `[[nodiscard]] std::expected<JakrcConfig, ConfigDiagnostic> loadJakrcFile(const std::filesystem::path &path);`
@@ -27,16 +27,16 @@ Introduce a YAML configuration file at `~/jakrc` storing the user's default `nic
 2. CLI config resolution precedence (`apps/irc-app/include/irc/app/cli.hpp`, `src/cli.cpp`):
    - Extend `resolveAppConfig` with defaulted `const std::optional<std::filesystem::path> &jakrcPath = std::nullopt`.
    - Precedence order (lowest to highest): built-in defaults -> existing `jakrcPath` YAML (skipped silently when file does not exist; error if file exists and fails to parse) -> `--config <toml>` -> CLI flags -> default port/identity completion.
-   - Update `cliUsageText()` to mention `~/jakrc`.
+   - Update `cliUsageText()` to mention `~/.jakrc`.
 
 3. Startup auto-connect and auto-creation (`apps/irc-app/src/main.cpp`):
    - In `main()`, pass `defaultJakrcPath()` into `resolveAppConfig(*parsed, jakrcPath)`.
-   - In `runInteractive()`, connect via `connectAndPersistJakrc(client, std::move(connection), jakrcPath)` so `~/jakrc` is automatically created after the first successful connection when missing, and also persist after a successful `/server` switch if `~/jakrc` still does not exist.
+   - In `runInteractive()`, connect via `connectAndPersistJakrc(client, std::move(connection), jakrcPath)` so `~/.jakrc` is automatically created after the first successful connection when missing, and also persist after a successful `/server` switch if `~/.jakrc` still does not exist.
 
 ## Observable acceptance criteria
 
 1. `parseJakrcYaml` and `formatJakrcYaml` cleanly parse and round-trip `nickname`, `ident`, `realname`, `server`, `port`, and `tls` (including comments, quotes, and special characters) and reject malformed YAML, invalid ports, invalid booleans, and unknown keys with typed `ConfigDiagnostic` errors.
-2. `defaultJakrcPath()` resolves `$HOME/jakrc` when `HOME` is set.
+2. `defaultJakrcPath()` resolves `$HOME/.jakrc` when `HOME` is set.
 3. `resolveAppConfig` loads defaults from an existing `jakrc` file, allows CLI flags to override individual fields, silently ignores a missing `jakrc` file, and surfaces parse errors on a malformed existing `jakrc` file.
 4. Against `FakeIrcServer`, `connectAndPersistJakrc` automatically creates a missing `jakrc` file with YAML matching the connected server and identity, does not overwrite an existing `jakrc` file, does not create a file on failed connect, and allows a subsequent launch with zero CLI flags to auto-connect from the generated `jakrc`.
 5. `libs/irc-proto`, `libs/irc-core`, `libs/irc-tui`, `vcpkg.json`, `scripts/verify.sh`, `tests/support/*`, and all existing test files remain untouched.

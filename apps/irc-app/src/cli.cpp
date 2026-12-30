@@ -591,7 +591,7 @@ std::string cliUsageText() {
            "Usage: irc-app [options]\n"
            "\n"
            "Options:\n"
-           "  -c, --config <path>       Load TOML configuration file (layers over ~/jakrc)\n"
+           "  -c, --config <path>       Load TOML configuration file (layers over ~/.jakrc)\n"
            "  -s, --host <host>         IRC server hostname\n"
            "  -p, --port <port>         IRC server port (1-65535)\n"
            "      --tls                 Enable TLS (defaults port to 6697)\n"
