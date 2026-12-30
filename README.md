@@ -2,6 +2,16 @@
 
 `jak` is a console IRC client for macOS and Linux with a classic BitchX look and feel. It runs as a single self-contained terminal application with TLS, SASL PLAIN authentication, multi-window navigation, and unified TOML configuration.
 
+## Screenshots
+
+### Channel view with topic bar, `/list`, `/whois`, and scrollable user list
+
+![jak channel view on UnderNet](docs/jak-sc2.jpg)
+
+### Startup banner and server status window
+
+![jak startup banner and status window](docs/jak-sc1.jpg)
+
 ## Installation
 
 ### Homebrew (macOS Apple Silicon)
