@@ -197,7 +197,7 @@ struct IrcClient::Impl {
 
         startSession(std::move(config.identity), std::move(config.sasl), config.tls.enabled,
                      config.scrollbackLimit, std::move(config.theme), std::move(config.autoJoin),
-                     config.mentionDuration, config.keepalive);
+                     config.mentionDuration, config.keepalive, std::move(config.startupBanner));
         return {};
     }
 
@@ -252,6 +252,28 @@ struct IrcClient::Impl {
         asio::post(ioContext_, [this, promise, textCopy = std::move(textCopy)]() {
             if (session_.has_value() && !closing_) {
                 session_->appendLocalNotice(textCopy);
+                publishSnapshot();
+            }
+            promise->set_value();
+        });
+        future.get();
+    }
+
+    void appendBannerLines(const std::vector<irc::core::BannerLine> &lines) {
+        if (lines.empty()) {
+            return;
+        }
+        std::lock_guard lifecycleLock(lifecycleMutex_);
+        if (isStopped()) {
+            appendBannerLinesWhenStopped(lines);
+            return;
+        }
+        auto promise = std::make_shared<std::promise<void>>();
+        auto future = promise->get_future();
+        std::vector<irc::core::BannerLine> linesCopy = lines;
+        asio::post(ioContext_, [this, promise, linesCopy = std::move(linesCopy)]() {
+            if (session_.has_value() && !closing_) {
+                session_->appendBannerLines(linesCopy);
                 publishSnapshot();
             }
             promise->set_value();
@@ -461,6 +483,25 @@ struct IrcClient::Impl {
         stateCv_.notify_all();
     }
 
+    void appendBannerLinesWhenStopped(const std::vector<irc::core::BannerLine> &lines) {
+        std::function<void()> callback;
+        {
+            std::lock_guard lock(mutex_);
+            const auto [it, inserted] =
+                buffers_.try_emplace(/*key=*/"status", irc::core::TextBuffer::defaultMaxEntries);
+            for (const auto &line : lines) {
+                it->second.append(irc::core::BufferEntry{irc::core::EntryKind::Banner, "",
+                                                         irc::core::plainTextOf(line), line.spans});
+            }
+            if (onUpdate_) {
+                callback = onUpdate_;
+                ++callbacksInFlight_;
+            }
+        }
+        invokeUpdateCallback(callback);
+        stateCv_.notify_all();
+    }
+
     template <typename Fn> void dispatchScroll(Fn &&action) {
         std::lock_guard lifecycleLock(lifecycleMutex_);
         if (isStopped()) {
@@ -624,7 +665,8 @@ struct IrcClient::Impl {
     void startSession(irc::core::Identity identity, std::optional<irc::core::SaslCredentials> sasl,
                       bool tlsEnabled, std::size_t scrollbackLimit, irc::tui::Theme theme,
                       std::vector<std::string> autoJoin, std::chrono::milliseconds mentionDuration,
-                      irc::core::KeepaliveConfig keepalive) {
+                      irc::core::KeepaliveConfig keepalive,
+                      std::vector<irc::core::BannerLine> startupBanner) {
         session_.emplace(std::move(identity), std::move(sasl), scrollbackLimit);
         mentionTracker_ = irc::core::MentionTracker(mentionDuration);
         watchdog_ = irc::core::ConnectionWatchdog(keepalive);
@@ -641,7 +683,7 @@ struct IrcClient::Impl {
             theme_ = std::move(theme);
         }
 
-        const auto handshake = session_->onConnected();
+        const auto handshake = session_->onConnected(startupBanner);
         publishSnapshot();
         enqueueMessages(handshake);
         startRead();
@@ -1060,6 +1102,10 @@ std::expected<void, irc::core::ActionError> IrcClient::executeInput(std::string_
 }
 
 void IrcClient::appendLocalNotice(std::string_view text) { impl_->appendLocalNotice(text); }
+
+void IrcClient::appendBannerLines(const std::vector<irc::core::BannerLine> &lines) {
+    impl_->appendBannerLines(lines);
+}
 
 void IrcClient::scrollUp(std::size_t lines) { impl_->scrollUp(lines); }
 

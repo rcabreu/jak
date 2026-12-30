@@ -82,6 +82,54 @@ ftxui::Element singleLine(ftxui::Element element) {
            ftxui::size(ftxui::HEIGHT, ftxui::EQUAL, /*value=*/1);
 }
 
+ftxui::Color toFtxuiTextColor(irc::core::TextColor color, const Theme &theme) {
+    static const std::array<std::pair<irc::core::TextColor, ftxui::Color>, 16> palette{{
+        {irc::core::TextColor::Black, ftxui::Color::Black},
+        {irc::core::TextColor::Red, ftxui::Color::Red},
+        {irc::core::TextColor::Green, ftxui::Color::Green},
+        {irc::core::TextColor::Yellow, ftxui::Color::Yellow},
+        {irc::core::TextColor::Blue, ftxui::Color::Blue},
+        {irc::core::TextColor::Magenta, ftxui::Color::Magenta},
+        {irc::core::TextColor::Cyan, ftxui::Color::Cyan},
+        {irc::core::TextColor::GrayLight, ftxui::Color::GrayLight},
+        {irc::core::TextColor::GrayDark, ftxui::Color::GrayDark},
+        {irc::core::TextColor::RedLight, ftxui::Color::RedLight},
+        {irc::core::TextColor::GreenLight, ftxui::Color::GreenLight},
+        {irc::core::TextColor::YellowLight, ftxui::Color::YellowLight},
+        {irc::core::TextColor::BlueLight, ftxui::Color::BlueLight},
+        {irc::core::TextColor::MagentaLight, ftxui::Color::MagentaLight},
+        {irc::core::TextColor::CyanLight, ftxui::Color::CyanLight},
+        {irc::core::TextColor::White, ftxui::Color::White},
+    }};
+    for (const auto &[key, mapped] : palette) {
+        if (key == color) {
+            return mapped;
+        }
+    }
+    return toFtxuiColor(theme.accent);
+}
+
+ftxui::Element renderBannerRow(const BufferEntry &entry, const Theme &theme) {
+    if (entry.spans.empty()) {
+        return singleLine(ftxui::hbox({
+            ftxui::text(entry.text) | ftxui::bold | ftxui::color(toFtxuiColor(theme.accent)),
+            ftxui::filler(),
+        }));
+    }
+    ftxui::Elements parts;
+    parts.reserve(entry.spans.size() + 1);
+    for (const auto &span : entry.spans) {
+        ftxui::Element piece =
+            ftxui::text(span.text) | ftxui::color(toFtxuiTextColor(span.foreground, theme));
+        if (span.bold) {
+            piece = std::move(piece) | ftxui::bold;
+        }
+        parts.push_back(std::move(piece));
+    }
+    parts.push_back(ftxui::filler());
+    return singleLine(ftxui::hbox(std::move(parts)));
+}
+
 ftxui::Element renderEntryRow(const BufferEntry &entry, const Theme &theme) {
     const ftxui::Color accent = toFtxuiColor(theme.accent);
     const ftxui::Color text = toFtxuiColor(theme.text);
@@ -123,6 +171,8 @@ ftxui::Element renderEntryRow(const BufferEntry &entry, const Theme &theme) {
             ftxui::text(entry.text) | ftxui::color(systemText),
             ftxui::filler(),
         }));
+    case EntryKind::Banner:
+        return renderBannerRow(entry, theme);
     }
     return singleLine(ftxui::text(""));
 }

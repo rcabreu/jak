@@ -91,12 +91,14 @@ class Session {
     [[nodiscard]] std::vector<WindowInfo> windows() const;
     [[nodiscard]] WindowInfo activeWindow() const;
 
-    [[nodiscard]] std::vector<irc::proto::Message> onConnected();
+    [[nodiscard]] std::vector<irc::proto::Message>
+    onConnected(const std::vector<BannerLine> &startupBanner = {});
     [[nodiscard]] std::vector<irc::proto::Message> onMessage(const irc::proto::Message &message);
     [[nodiscard]] std::optional<std::string> takeMentionChannel();
     [[nodiscard]] std::optional<std::string> takeServerErrorReason();
     void onDisconnected(std::string_view reason = "");
     void appendLocalNotice(std::string_view text);
+    void appendBannerLines(const std::vector<BannerLine> &lines);
 
     [[nodiscard]] std::expected<irc::proto::Message, CommandError>
     join(std::string_view channel) const;

@@ -11,15 +11,50 @@ enum class EntryKind {
     Join,
     Message,
     Action,
+    Banner,
+};
+
+enum class TextColor {
+    Default,
+    Black,
+    Red,
+    Green,
+    Yellow,
+    Blue,
+    Magenta,
+    Cyan,
+    GrayLight,
+    GrayDark,
+    RedLight,
+    GreenLight,
+    YellowLight,
+    BlueLight,
+    MagentaLight,
+    CyanLight,
+    White,
+};
+
+struct StyledSpan {
+    std::string text;
+    TextColor foreground = TextColor::Default;
+    bool bold = false;
+    bool operator==(const StyledSpan &) const = default;
+};
+
+struct BannerLine {
+    std::vector<StyledSpan> spans;
+    bool operator==(const BannerLine &) const = default;
 };
 
 struct BufferEntry {
     EntryKind kind;
     std::string sender;
     std::string text;
+    std::vector<StyledSpan> spans{};
     bool operator==(const BufferEntry &) const = default;
 };
 
+[[nodiscard]] std::string plainTextOf(const BannerLine &line);
 [[nodiscard]] std::string formatEntry(const BufferEntry &entry);
 
 class TextBuffer {

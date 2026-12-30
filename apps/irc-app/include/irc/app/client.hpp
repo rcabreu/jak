@@ -42,6 +42,7 @@ struct ConnectConfig {
     std::vector<std::string> autoJoin{};
     std::chrono::milliseconds mentionDuration = irc::core::MentionTracker::defaultDuration;
     irc::core::KeepaliveConfig keepalive{};
+    std::vector<irc::core::BannerLine> startupBanner{};
 };
 
 enum class ConnectError {
@@ -69,6 +70,7 @@ class IrcClient {
                                                                            std::string_view text);
     [[nodiscard]] std::expected<void, irc::core::ActionError> executeInput(std::string_view input);
     void appendLocalNotice(std::string_view text);
+    void appendBannerLines(const std::vector<irc::core::BannerLine> &lines);
     void scrollUp(std::size_t lines);
     void scrollDown(std::size_t lines);
     void scrollToBottom();

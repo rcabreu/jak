@@ -13,6 +13,7 @@
 #include <irc/app/client.hpp>
 #include <irc/core/version.hpp>
 #include <irc/proto/version.hpp>
+#include <irc/tui/banner.hpp>
 #include <irc/tui/terminal.hpp>
 #include <irc/tui/version.hpp>
 
@@ -85,11 +86,16 @@ struct UpdateCallbackGuard {
 int runInteractive(const irc::app::AppConfig &config) {
     irc::app::IrcClient client;
     client.setTheme(config.theme);
+    const irc::tui::StartupBanner banner = irc::tui::randomStartupBanner();
     if (!config.connection.host.empty()) {
-        if (const auto connected = client.connect(config.connection); !connected.has_value()) {
+        irc::app::ConnectConfig connection = config.connection;
+        connection.startupBanner = banner.lines;
+        if (const auto connected = client.connect(std::move(connection)); !connected.has_value()) {
             std::cerr << "Error: " << connectErrorMessage(connected.error()) << '\n';
             return 1;
         }
+    } else {
+        client.appendBannerLines(banner.lines);
     }
 
     bool exitedViaSubmit = false;
