@@ -3,7 +3,7 @@
 ## Current
 
 - **Last completed slice.** `020-jakrc-yaml` via PR #21, merged at `4184f55` on 2026-12-29.
-- **Next slice.** None queued in `slices/BACKLOG.md`. Awaiting new slices.
+- **Next slice.** `021-jakrc-toml` from `slices/BACKLOG.md`.
 
 ## Completed slices
 

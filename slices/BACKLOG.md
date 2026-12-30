@@ -42,6 +42,10 @@
 20. 020-jakrc-yaml: load YAML defaults (nickname, ident, realname, server) from
     ~/.jakrc on startup to auto-connect unless overridden by CLI flags, and
     create ~/.jakrc automatically after connecting if the file does not exist.
+21. 021-jakrc-toml: switch ~/.jakrc from YAML to the unified TOML configuration
+    format shared with --config (using tomlplusplus), preserving ~/.jakrc
+    auto-connect on startup, atomic auto-creation after connecting when missing,
+    and precedence (defaults -> ~/.jakrc -> --config -> CLI flags).
 
 Each slice gets its own file before work starts: goal, observable
 acceptance criteria, the tests that prove it, files it may touch,
