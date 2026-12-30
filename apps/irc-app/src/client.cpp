@@ -34,6 +34,8 @@ namespace irc::app {
 namespace {
 
 constexpr std::size_t readChunkSize = 4096;
+constexpr std::uint16_t defaultPlainPort = 6667;
+constexpr std::uint16_t defaultTlsPort = 6697;
 
 using WorkGuard = asio::executor_work_guard<asio::io_context::executor_type>;
 using TcpSocket = asio::ip::tcp::socket;
@@ -135,6 +137,41 @@ void configureTcpKeepalive(TcpSocket &socket) {
 #endif
 }
 
+std::vector<std::string> resolveAddressesWithAsio(std::string_view host) {
+    asio::io_context resolverIo;
+    asio::ip::tcp::resolver resolver(resolverIo);
+    asio::error_code error;
+    const auto endpoints = resolver.resolve(std::string(host), /*service=*/"", error);
+    if (error) {
+        return {};
+    }
+    std::vector<std::string> addresses;
+    for (const auto &entry : endpoints) {
+        const std::string addr = entry.endpoint().address().to_string();
+        if (std::ranges::find(addresses, addr) == addresses.end()) {
+            addresses.push_back(addr);
+        }
+    }
+    return addresses;
+}
+
+std::string formatDnsNotice(std::string_view nick, std::string_view host,
+                            const std::vector<std::string> &addresses) {
+    std::string prefix = nick.empty()
+                             ? "DNS " + std::string(host) + ": "
+                             : "DNS " + std::string(nick) + " (" + std::string(host) + "): ";
+    if (addresses.empty()) {
+        return prefix + "lookup failed";
+    }
+    for (std::size_t i = 0; i < addresses.size(); ++i) {
+        if (i > 0) {
+            prefix += ", ";
+        }
+        prefix += addresses[i];
+    }
+    return prefix;
+}
+
 std::optional<TcpSocket> connectTcpSocket(asio::io_context &ioContext, const std::string &host,
                                           std::uint16_t port) {
     asio::error_code error;
@@ -185,6 +222,10 @@ struct IrcClient::Impl {
             return std::unexpected(ConnectError::InvalidConfig);
         }
         std::lock_guard lifecycleLock(lifecycleMutex_);
+        {
+            std::lock_guard lock(mutex_);
+            lastConfig_ = config;
+        }
         disconnectLocked();
         resetTransportState();
         publishState(irc::core::ConnectionState::Connecting);
@@ -199,6 +240,37 @@ struct IrcClient::Impl {
                      config.scrollbackLimit, std::move(config.theme), std::move(config.autoJoin),
                      config.mentionDuration, config.keepalive, std::move(config.startupBanner));
         return {};
+    }
+
+    [[nodiscard]] std::expected<void, ConnectError>
+    switchServer(std::string_view host, std::optional<std::uint16_t> port, bool tls) {
+        ConnectConfig next;
+        {
+            std::lock_guard lock(mutex_);
+            if (lastConfig_.has_value()) {
+                next = *lastConfig_;
+            } else {
+                next.identity = irc::core::Identity{"jak", "jak", "jak"};
+            }
+            next.theme = theme_;
+        }
+        next.host = std::string(host);
+        next.tls = TlsConfig{tls};
+        next.port = port.value_or(tls ? defaultTlsPort : defaultPlainPort);
+        next.sasl.reset();
+        next.autoJoin.clear();
+        next.startupBanner.clear();
+        return connect(std::move(next));
+    }
+
+    void setDnsResolver(DnsResolver resolver) {
+        std::lock_guard lock(mutex_);
+        dnsResolver_ = std::move(resolver);
+    }
+
+    void resolveDnsHost(std::string_view host) {
+        const auto addresses = runDnsResolver(host);
+        appendLocalNotice(formatDnsNotice(/*nick=*/"", host, addresses));
     }
 
     void disconnect() {
@@ -962,6 +1034,15 @@ struct IrcClient::Impl {
         }
     }
 
+    [[nodiscard]] std::vector<std::string> runDnsResolver(std::string_view host) const {
+        DnsResolver resolver;
+        {
+            std::lock_guard lock(mutex_);
+            resolver = dnsResolver_;
+        }
+        return resolver ? resolver(host) : resolveAddressesWithAsio(host);
+    }
+
     void handleIncomingLine(std::string_view line) {
         if (!session_.has_value()) {
             return;
@@ -976,6 +1057,10 @@ struct IrcClient::Impl {
             return;
         }
         updateWatchdogAfterLine();
+        if (const auto dnsReq = session_->takeDnsLookup()) {
+            const auto addresses = runDnsResolver(dnsReq->host);
+            session_->appendLocalNotice(formatDnsNotice(dnsReq->nick, dnsReq->host, addresses));
+        }
         if (const auto mentionedChannel = session_->takeMentionChannel()) {
             recordMention(*mentionedChannel);
         }
@@ -1051,6 +1136,8 @@ struct IrcClient::Impl {
     irc::core::WindowInfo activeWindow_ = defaultStatusWindow();
     std::map<std::string, irc::core::TextBuffer> buffers_;
     std::optional<irc::core::MentionAlert> activeMention_;
+    std::optional<ConnectConfig> lastConfig_;
+    DnsResolver dnsResolver_;
     irc::tui::Theme theme_ = irc::tui::defaultBitchxTheme();
     std::function<void()> onUpdate_;
     std::size_t callbacksInFlight_ = 0;
@@ -1086,7 +1173,16 @@ std::expected<void, ConnectError> IrcClient::connect(ConnectConfig config) {
     return impl_->connect(std::move(config));
 }
 
+std::expected<void, ConnectError>
+IrcClient::switchServer(std::string_view host, std::optional<std::uint16_t> port, bool tls) {
+    return impl_->switchServer(host, port, tls);
+}
+
 void IrcClient::disconnect() { impl_->disconnect(); }
+
+void IrcClient::setDnsResolver(DnsResolver resolver) { impl_->setDnsResolver(std::move(resolver)); }
+
+void IrcClient::resolveDnsHost(std::string_view host) { impl_->resolveDnsHost(host); }
 
 std::expected<void, irc::core::CommandError> IrcClient::join(std::string_view channel) {
     return impl_->join(channel);
