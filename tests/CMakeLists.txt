@@ -42,7 +42,7 @@ add_executable(jak_tests
     connection_liveness_test.cpp
     startup_banners_test.cpp
     bitchx_commands_test.cpp
-    jakrc_yaml_test.cpp
+    jakrc_toml_test.cpp
 )
 
 target_link_libraries(jak_tests PRIVATE

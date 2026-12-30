@@ -7,7 +7,6 @@
 #include <irc/app/config.hpp>
 #include <optional>
 #include <string>
-#include <string_view>
 
 namespace irc::app {
 
@@ -23,12 +22,9 @@ struct JakrcConfig {
 
 [[nodiscard]] std::optional<std::filesystem::path> defaultJakrcPath();
 
-[[nodiscard]] std::expected<JakrcConfig, ConfigDiagnostic>
-parseJakrcYaml(std::string_view yamlText);
+[[nodiscard]] std::string formatJakrcToml(const JakrcConfig &config);
 
-[[nodiscard]] std::string formatJakrcYaml(const JakrcConfig &config);
-
-[[nodiscard]] std::expected<JakrcConfig, ConfigDiagnostic>
+[[nodiscard]] std::expected<AppConfig, ConfigDiagnostic>
 loadJakrcFile(const std::filesystem::path &path);
 
 [[nodiscard]] std::expected<bool, ConfigDiagnostic>

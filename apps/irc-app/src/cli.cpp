@@ -235,26 +235,27 @@ void applyDefaultPort(const CliOptions &options, bool hasExplicitFilePort, AppCo
     }
 }
 
-void applyJakrcDefaults(const JakrcConfig &jakrc, AppConfig &config) {
-    if (!jakrc.server.empty()) {
-        config.connection.host = jakrc.server;
-    }
-    if (!jakrc.nickname.empty()) {
-        config.connection.identity.nick = jakrc.nickname;
-    }
-    if (!jakrc.ident.empty()) {
-        config.connection.identity.user = jakrc.ident;
-    }
-    if (!jakrc.realname.empty()) {
-        config.connection.identity.realName = jakrc.realname;
-    }
-    applyOptional(jakrc.port, config.connection.port);
-    applyOptional(jakrc.tls, config.connection.tls.enabled);
-}
-
 void applyNonEmpty(std::string source, std::string &target) {
     if (!source.empty()) {
         target = std::move(source);
+    }
+}
+
+void applyNonEmptyAutoJoin(std::vector<std::string> source, std::vector<std::string> &target) {
+    if (!source.empty()) {
+        target = std::move(source);
+    }
+}
+
+void applyCustomScrollback(std::size_t source, std::size_t &target) {
+    if (source != irc::core::TextBuffer::defaultMaxEntries) {
+        target = source;
+    }
+}
+
+void applyCustomTheme(const irc::tui::Theme &source, irc::tui::Theme &target) {
+    if (source != irc::tui::defaultBitchxTheme()) {
+        target = source;
     }
 }
 
@@ -298,9 +299,9 @@ void applyTomlConfigLayer(AppConfig tomlConfig, AppConfig &target, bool &hasExpl
     if (tomlConfig.connection.sasl.has_value()) {
         target.connection.sasl = std::move(tomlConfig.connection.sasl);
     }
-    target.autoJoin = std::move(tomlConfig.autoJoin);
-    target.scrollbackLimit = tomlConfig.scrollbackLimit;
-    target.theme = tomlConfig.theme;
+    applyNonEmptyAutoJoin(std::move(tomlConfig.autoJoin), target.autoJoin);
+    applyCustomScrollback(tomlConfig.scrollbackLimit, target.scrollbackLimit);
+    applyCustomTheme(tomlConfig.theme, target.theme);
 }
 
 ParseStatus loadJakrcDefaultsIfPresent(const std::optional<std::filesystem::path> &jakrcPath,
@@ -316,8 +317,8 @@ ParseStatus loadJakrcDefaultsIfPresent(const std::optional<std::filesystem::path
     if (!loaded.has_value()) {
         return std::unexpected(CliError{loaded.error().message});
     }
-    applyJakrcDefaults(*loaded, config);
-    hasExplicitFilePort = loaded->port.has_value();
+    config = std::move(*loaded);
+    hasExplicitFilePort = true;
     return {};
 }
 
