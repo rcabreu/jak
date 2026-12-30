@@ -6,6 +6,7 @@ add_library(irc-app-lib STATIC
     src/cli.cpp
     src/client.cpp
     src/config.cpp
+    src/jakrc.cpp
 )
 
 target_include_directories(irc-app-lib PUBLIC

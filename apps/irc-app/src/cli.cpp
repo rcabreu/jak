@@ -1,4 +1,5 @@
 #include <irc/app/cli.hpp>
+#include <irc/app/jakrc.hpp>
 
 #include <algorithm>
 #include <array>
@@ -6,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <iostream>
 #include <optional>
 #include <span>
@@ -224,13 +226,112 @@ void applySimpleOverrides(const CliOptions &options, AppConfig &config) {
     config.autoJoin.insert(config.autoJoin.end(), options.autoJoin.begin(), options.autoJoin.end());
 }
 
-void applyDefaultPort(const CliOptions &options, AppConfig &config) {
+void applyDefaultPort(const CliOptions &options, bool hasExplicitFilePort, AppConfig &config) {
     if (options.port.has_value()) {
         return;
     }
-    if (!options.configPath.has_value() || options.tlsEnabled.value_or(false)) {
+    if (!hasExplicitFilePort || options.tlsEnabled.value_or(false)) {
         config.connection.port = config.connection.tls.enabled ? defaultTlsPort : defaultPlainPort;
     }
+}
+
+void applyJakrcDefaults(const JakrcConfig &jakrc, AppConfig &config) {
+    if (!jakrc.server.empty()) {
+        config.connection.host = jakrc.server;
+    }
+    if (!jakrc.nickname.empty()) {
+        config.connection.identity.nick = jakrc.nickname;
+    }
+    if (!jakrc.ident.empty()) {
+        config.connection.identity.user = jakrc.ident;
+    }
+    if (!jakrc.realname.empty()) {
+        config.connection.identity.realName = jakrc.realname;
+    }
+    applyOptional(jakrc.port, config.connection.port);
+    applyOptional(jakrc.tls, config.connection.tls.enabled);
+}
+
+void applyNonEmpty(std::string source, std::string &target) {
+    if (!source.empty()) {
+        target = std::move(source);
+    }
+}
+
+void applyExplicitTomlPort(std::uint16_t tomlPort, AppConfig &target, bool &hasExplicitFilePort) {
+    if (tomlPort != defaultPlainPort) {
+        target.connection.port = tomlPort;
+        hasExplicitFilePort = true;
+    }
+}
+
+void applyPartialTomlTransport(AppConfig &tomlConfig, AppConfig &target,
+                               bool &hasExplicitFilePort) {
+    applyExplicitTomlPort(tomlConfig.connection.port, target, hasExplicitFilePort);
+    if (!tomlConfig.connection.tls.verifyPeer) {
+        target.connection.tls.verifyPeer = false;
+    }
+    applyNonEmpty(std::move(tomlConfig.connection.tls.caCertFile),
+                  target.connection.tls.caCertFile);
+    applyNonEmpty(std::move(tomlConfig.connection.tls.caCertPem), target.connection.tls.caCertPem);
+    applyNonEmpty(std::move(tomlConfig.connection.tls.serverName),
+                  target.connection.tls.serverName);
+}
+
+void applyTomlConfigLayer(AppConfig tomlConfig, AppConfig &target, bool &hasExplicitFilePort) {
+    if (!tomlConfig.connection.host.empty()) {
+        target.connection.host = std::move(tomlConfig.connection.host);
+        target.connection.port = tomlConfig.connection.port;
+        target.connection.tls = std::move(tomlConfig.connection.tls);
+        hasExplicitFilePort = true;
+    } else if (tomlConfig.connection.tls.enabled) {
+        target.connection.tls = std::move(tomlConfig.connection.tls);
+        target.connection.port = tomlConfig.connection.port;
+        hasExplicitFilePort = true;
+    } else {
+        applyPartialTomlTransport(tomlConfig, target, hasExplicitFilePort);
+    }
+    applyNonEmpty(std::move(tomlConfig.connection.identity.nick), target.connection.identity.nick);
+    applyNonEmpty(std::move(tomlConfig.connection.identity.user), target.connection.identity.user);
+    applyNonEmpty(std::move(tomlConfig.connection.identity.realName),
+                  target.connection.identity.realName);
+    if (tomlConfig.connection.sasl.has_value()) {
+        target.connection.sasl = std::move(tomlConfig.connection.sasl);
+    }
+    target.autoJoin = std::move(tomlConfig.autoJoin);
+    target.scrollbackLimit = tomlConfig.scrollbackLimit;
+    target.theme = tomlConfig.theme;
+}
+
+ParseStatus loadJakrcDefaultsIfPresent(const std::optional<std::filesystem::path> &jakrcPath,
+                                       AppConfig &config, bool &hasExplicitFilePort) {
+    if (!jakrcPath.has_value()) {
+        return {};
+    }
+    std::error_code error;
+    if (!std::filesystem::exists(*jakrcPath, error) || error) {
+        return {};
+    }
+    auto loaded = loadJakrcFile(*jakrcPath);
+    if (!loaded.has_value()) {
+        return std::unexpected(CliError{loaded.error().message});
+    }
+    applyJakrcDefaults(*loaded, config);
+    hasExplicitFilePort = loaded->port.has_value();
+    return {};
+}
+
+ParseStatus loadTomlLayerIfRequested(const CliOptions &options, AppConfig &config,
+                                     bool &hasExplicitFilePort) {
+    if (!options.configPath.has_value()) {
+        return {};
+    }
+    auto loaded = loadConfigFile(*options.configPath);
+    if (!loaded.has_value()) {
+        return std::unexpected(CliError{loaded.error().message});
+    }
+    applyTomlConfigLayer(std::move(*loaded), config, hasExplicitFilePort);
+    return {};
 }
 
 void applyDefaultIdentityFields(irc::core::Identity &identity) {
@@ -343,22 +444,42 @@ bool handleCopyCommand(IrcClient &client, const irc::core::CopyCommand &cmd,
     return false;
 }
 
-bool handleServerCommand(IrcClient &client, const irc::core::ServerCommand &cmd) {
+std::uint16_t defaultPortForTls(bool tls) { return tls ? defaultTlsPort : defaultPlainPort; }
+
+std::string resolvedActiveNick(const IrcClient &client) {
+    const std::string activeNick = client.viewState(/*clockText=*/"").nick;
+    return activeNick.empty() ? std::string("jak") : activeNick;
+}
+
+void saveServerJakrcIfMissing(const IrcClient &client, const irc::core::ServerCommand &cmd,
+                              const std::filesystem::path &jakrcPath) {
+    const std::string nick = resolvedActiveNick(client);
+    const std::uint16_t port = cmd.port.value_or(defaultPortForTls(cmd.tls));
+    (void)saveJakrcIfMissing(jakrcPath, JakrcConfig{nick, nick, nick, cmd.host, port, cmd.tls});
+}
+
+bool handleServerCommand(IrcClient &client, const irc::core::ServerCommand &cmd,
+                         const std::optional<std::filesystem::path> &jakrcPath) {
     const auto connected = client.switchServer(cmd.host, cmd.port, cmd.tls);
     if (!connected.has_value()) {
         client.appendLocalNotice("Failed to connect to " + cmd.host);
+        return false;
+    }
+    if (jakrcPath.has_value()) {
+        saveServerJakrcIfMissing(client, cmd, *jakrcPath);
     }
     return false;
 }
 
 bool handleLocalSubmitCommand(IrcClient &client, const irc::core::UserCommand &cmd,
-                              const ClipboardWriter &copyWriter) {
+                              const ClipboardWriter &copyWriter,
+                              const std::optional<std::filesystem::path> &jakrcPath) {
     if (const auto *copyCmd = std::get_if<irc::core::CopyCommand>(&cmd)) {
         (void)handleCopyCommand(client, *copyCmd, copyWriter);
         return true;
     }
     if (const auto *serverCmd = std::get_if<irc::core::ServerCommand>(&cmd)) {
-        (void)handleServerCommand(client, *serverCmd);
+        (void)handleServerCommand(client, *serverCmd, jakrcPath);
         return true;
     }
     if (const auto *dnsCmd = std::get_if<irc::core::DnsCommand>(&cmd);
@@ -369,10 +490,10 @@ bool handleLocalSubmitCommand(IrcClient &client, const irc::core::UserCommand &c
     return false;
 }
 
-bool handleSubmitInput(IrcClient &client, std::string_view text,
-                       const ClipboardWriter &copyWriter) {
+bool handleSubmitInput(IrcClient &client, std::string_view text, const ClipboardWriter &copyWriter,
+                       const std::optional<std::filesystem::path> &jakrcPath) {
     const auto parsed = irc::core::parseUserCommand(text);
-    if (parsed.has_value() && handleLocalSubmitCommand(client, *parsed, copyWriter)) {
+    if (parsed.has_value() && handleLocalSubmitCommand(client, *parsed, copyWriter, jakrcPath)) {
         return false;
     }
     const bool isQuit =
@@ -434,18 +555,21 @@ std::expected<CliOptions, CliError> parseCliArgs(std::span<const std::string_vie
     return options;
 }
 
-std::expected<AppConfig, CliError> resolveAppConfig(const CliOptions &options) {
+std::expected<AppConfig, CliError>
+resolveAppConfig(const CliOptions &options, const std::optional<std::filesystem::path> &jakrcPath) {
     AppConfig config;
-    if (options.configPath.has_value()) {
-        auto loaded = loadConfigFile(*options.configPath);
-        if (!loaded.has_value()) {
-            return std::unexpected(CliError{loaded.error().message});
-        }
-        config = std::move(*loaded);
+    bool hasExplicitFilePort = false;
+    if (auto status = loadJakrcDefaultsIfPresent(jakrcPath, config, hasExplicitFilePort);
+        !status.has_value()) {
+        return std::unexpected(status.error());
+    }
+    if (auto status = loadTomlLayerIfRequested(options, config, hasExplicitFilePort);
+        !status.has_value()) {
+        return std::unexpected(status.error());
     }
 
     applySimpleOverrides(options, config);
-    applyDefaultPort(options, config);
+    applyDefaultPort(options, hasExplicitFilePort, config);
     applyDefaultIdentityFields(config.connection.identity);
 
     if (auto status = applySaslOverrides(options, config); !status.has_value()) {
@@ -467,7 +591,7 @@ std::string cliUsageText() {
            "Usage: irc-app [options]\n"
            "\n"
            "Options:\n"
-           "  -c, --config <path>       Load TOML configuration file\n"
+           "  -c, --config <path>       Load TOML configuration file (layers over ~/.jakrc)\n"
            "  -s, --host <host>         IRC server hostname\n"
            "  -p, --port <port>         IRC server port (1-65535)\n"
            "      --tls                 Enable TLS (defaults port to 6697)\n"
@@ -526,13 +650,14 @@ bool copyToSystemClipboard(std::string_view text) {
 }
 
 bool dispatchUiAction(IrcClient &client, const irc::tui::UiAction &action,
-                      ClipboardWriter copyWriter) {
+                      ClipboardWriter copyWriter,
+                      const std::optional<std::filesystem::path> &jakrcPath) {
     if (action.kind == irc::tui::UiActionKind::Quit) {
         client.disconnect();
         return true;
     }
     if (action.kind == irc::tui::UiActionKind::SubmitInput) {
-        return handleSubmitInput(client, action.text, copyWriter);
+        return handleSubmitInput(client, action.text, copyWriter, jakrcPath);
     }
     if (!dispatchScrollAction(client, action)) {
         dispatchWindowAction(client, action);
