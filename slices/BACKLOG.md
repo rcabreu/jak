@@ -31,6 +31,17 @@
     PING/PONG liveness watchdog, close transport immediately on server ERROR,
     surface disconnect/ERROR notices in the active window, and highlight
     [disconnected] in red on the status bar.
+18. 018-startup-banners: provide 8 distinct BitchX-inspired jak ASCII art
+    banners and display one at random in the startup status window on every
+    interactive CLI launch.
+19. 019-bitchx-commands: add missing BitchX slash commands: /server (switch to
+    a new server), /disconnect (disconnect while keeping the app open),
+    /away [reason] and /back, /list (with formatted 321/322/323 replies),
+    /dns <nick|hostname> (DNS lookup via userhost/resolver), /kick, /ban, /kb,
+    /voice, and /devoice (preserving existing /nick <new_nickname>).
+20. 020-jakrc-yaml: load YAML defaults (nickname, ident, realname, server) from
+    ~/jakrc on startup to auto-connect unless overridden by CLI flags, and
+    create ~/jakrc automatically after connecting if the file does not exist.
 
 Each slice gets its own file before work starts: goal, observable
 acceptance criteria, the tests that prove it, files it may touch,

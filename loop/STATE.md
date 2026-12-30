@@ -3,7 +3,7 @@
 ## Current
 
 - **Last completed slice.** `017-connection-liveness` via PR #18, merged at `6961681` on 2026-12-28.
-- **Next slice.** None queued in `slices/BACKLOG.md` (slices `000` through `017` complete).
+- **Next slice.** `018-startup-banners` from `slices/BACKLOG.md` (followed by `019-bitchx-commands` and `020-jakrc-yaml`).
 
 ## Completed slices
 
