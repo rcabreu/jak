@@ -2,8 +2,8 @@
 
 ## Current
 
-- **Last completed slice.** `018-startup-banners` via PR #19, merged at `3f01204` on 2026-12-29.
-- **Next slice.** `019-bitchx-commands` from `slices/BACKLOG.md` (followed by `020-jakrc-yaml`).
+- **Last completed slice.** `019-bitchx-commands` via PR #20, merged at `8ca82e7` on 2026-12-29.
+- **Next slice.** `020-jakrc-yaml` from `slices/BACKLOG.md`.
 
 ## Completed slices
 
@@ -28,3 +28,4 @@
 | `016-mention-alert` | #17 | `ed39ce6` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 78/78 tests and 64 `[mention-alert]` assertions passed |
 | `017-connection-liveness` | #18 | `6961681` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 84/84 tests and 82 `[liveness]` assertions passed |
 | `018-startup-banners` | #19 | `3f01204` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 87/87 tests and 238 `[banners]` assertions passed |
+| `019-bitchx-commands` | #20 | `8ca82e7` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 90/90 tests and 154 `[bitchx-commands]` assertions passed |
