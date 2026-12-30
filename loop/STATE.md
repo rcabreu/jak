@@ -2,8 +2,8 @@
 
 ## Current
 
-- **Last completed slice.** `019-bitchx-commands` via PR #20, merged at `8ca82e7` on 2026-12-29.
-- **Next slice.** `020-jakrc-yaml` from `slices/BACKLOG.md`.
+- **Last completed slice.** `020-jakrc-yaml` via PR #21, merged at `4184f55` on 2026-12-29.
+- **Next slice.** None queued in `slices/BACKLOG.md`. Awaiting new slices.
 
 ## Completed slices
 
@@ -29,3 +29,4 @@
 | `017-connection-liveness` | #18 | `6961681` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 84/84 tests and 82 `[liveness]` assertions passed |
 | `018-startup-banners` | #19 | `3f01204` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 87/87 tests and 238 `[banners]` assertions passed |
 | `019-bitchx-commands` | #20 | `8ca82e7` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 90/90 tests and 154 `[bitchx-commands]` assertions passed |
+| `020-jakrc-yaml` | #21 | `4184f55` | 1 | `./scripts/verify.sh` green in `dev` and `asan` presets, 93/93 tests and 58 `[jakrc]` assertions passed |

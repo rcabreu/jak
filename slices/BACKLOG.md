@@ -40,8 +40,8 @@
     /dns <nick|hostname> (DNS lookup via userhost/resolver), /kick, /ban, /kb,
     /voice, and /devoice (preserving existing /nick <new_nickname>).
 20. 020-jakrc-yaml: load YAML defaults (nickname, ident, realname, server) from
-    ~/jakrc on startup to auto-connect unless overridden by CLI flags, and
-    create ~/jakrc automatically after connecting if the file does not exist.
+    ~/.jakrc on startup to auto-connect unless overridden by CLI flags, and
+    create ~/.jakrc automatically after connecting if the file does not exist.
 
 Each slice gets its own file before work starts: goal, observable
 acceptance criteria, the tests that prove it, files it may touch,
