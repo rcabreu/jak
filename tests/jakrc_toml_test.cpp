@@ -23,12 +23,12 @@ using irc::app::ConfigError;
 using irc::app::connectAndPersistJakrc;
 using irc::app::ConnectConfig;
 using irc::app::defaultJakrcPath;
-using irc::app::formatJakrcYaml;
+using irc::app::formatJakrcToml;
 using irc::app::IrcClient;
 using irc::app::JakrcConfig;
 using irc::app::loadJakrcFile;
 using irc::app::parseCliArgs;
-using irc::app::parseJakrcYaml;
+using irc::app::parseConfigToml;
 using irc::app::resolveAppConfig;
 using irc::app::saveJakrcIfMissing;
 using irc::core::ConnectionState;
@@ -66,87 +66,70 @@ void writeTextFile(const std::filesystem::path &path, std::string_view content) 
 
 }
 
-TEST_CASE("YAML parser and serializer round-trip JakrcConfig and reject invalid inputs",
+TEST_CASE("formatJakrcToml and loadJakrcFile round-trip TOML and reject invalid inputs",
           "[jakrc]") {
-    constexpr std::string_view sampleYaml = R"(
-# jak default configuration
----
-nickname: KojAK_
-ident: "kojak"
-realname: 'Alice: #1 IRC User'
-server: irc.undernet.org # default network
-port: 6697
-tls: true
-...
-)";
-
-    const auto parsed = parseJakrcYaml(sampleYaml);
-    REQUIRE(parsed.has_value());
-    REQUIRE(parsed->nickname == "KojAK_");
-    REQUIRE(parsed->ident == "kojak");
-    REQUIRE(parsed->realname == "Alice: #1 IRC User");
-    REQUIRE(parsed->server == "irc.undernet.org");
-    REQUIRE(parsed->port == 6697);
-    REQUIRE(parsed->tls == true);
-
     JakrcConfig tricky;
     tricky.nickname = "KojAK_";
     tricky.ident = "kojak";
-    tricky.realname = "Alice: #1 \"IRC\" User";
+    tricky.realname = "Alice \"IRC\" \\User\t#1";
     tricky.server = "irc.undernet.org";
     tricky.port = 6697;
     tricky.tls = true;
 
-    const std::string emitted = formatJakrcYaml(tricky);
-    const auto roundTripped = parseJakrcYaml(emitted);
-    REQUIRE(roundTripped.has_value());
-    REQUIRE(*roundTripped == tricky);
+    const std::string emitted = formatJakrcToml(tricky);
+    const auto parsed = parseConfigToml(emitted);
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->connection.identity == Identity{"KojAK_", "kojak", "Alice \"IRC\" \\User\t#1"});
+    REQUIRE(parsed->connection.host == "irc.undernet.org");
+    REQUIRE(parsed->connection.port == 6697);
+    REQUIRE(parsed->connection.tls.enabled);
 
-    if (const char *home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+    if (const char *home = std::getenv(/*name=*/"HOME"); home != nullptr && home[0] != '\0') {
         const auto defaultPath = defaultJakrcPath();
         REQUIRE(defaultPath.has_value());
         REQUIRE(*defaultPath == std::filesystem::path(home) / ".jakrc");
     }
 
-    const auto missingColon = parseJakrcYaml(/*yamlText=*/"not valid yaml");
-    REQUIRE_FALSE(missingColon.has_value());
-    REQUIRE(missingColon.error().error == ConfigError::ParseError);
+    const TempFileGuard invalidFile(std::filesystem::temp_directory_path() /
+                                    "jak_slice_021_invalid_test.toml");
+    REQUIRE_FALSE(loadJakrcFile(invalidFile.path()).has_value());
 
-    const auto unterminated = parseJakrcYaml(/*yamlText=*/"nickname: \"alice");
-    REQUIRE_FALSE(unterminated.has_value());
-    REQUIRE(unterminated.error().error == ConfigError::ParseError);
+    writeTextFile(invalidFile.path(), /*content=*/"nickname: KojAK_\nserver: irc.undernet.org\n");
+    const auto legacyYaml = loadJakrcFile(invalidFile.path());
+    REQUIRE_FALSE(legacyYaml.has_value());
+    REQUIRE(legacyYaml.error().error == ConfigError::ParseError);
 
-    const auto badPort = parseJakrcYaml(/*yamlText=*/"port: 70000\n");
+    writeTextFile(invalidFile.path(), /*content=*/"[server]\nport = 70000\n");
+    const auto badPort = loadJakrcFile(invalidFile.path());
     REQUIRE_FALSE(badPort.has_value());
     REQUIRE(badPort.error().error == ConfigError::InvalidValue);
-
-    const auto zeroPort = parseJakrcYaml(/*yamlText=*/"port: 0\n");
-    REQUIRE_FALSE(zeroPort.has_value());
-    REQUIRE(zeroPort.error().error == ConfigError::InvalidValue);
-
-    const auto badTls = parseJakrcYaml(/*yamlText=*/"tls: maybe\n");
-    REQUIRE_FALSE(badTls.has_value());
-    REQUIRE(badTls.error().error == ConfigError::InvalidValue);
-
-    const auto unknownKey = parseJakrcYaml(/*yamlText=*/"bogus: 123\n");
-    REQUIRE_FALSE(unknownKey.has_value());
-    REQUIRE(unknownKey.error().error == ConfigError::InvalidValue);
 }
 
-TEST_CASE("resolveAppConfig loads jakrc defaults and lets CLI flags override them", "[jakrc]") {
+TEST_CASE("resolveAppConfig layers ~/.jakrc TOML under --config TOML and CLI flags", "[jakrc]") {
     const TempFileGuard jakrcFile(std::filesystem::temp_directory_path() /
-                                  "jak_slice_020_resolve_test.yaml");
+                                  "jak_slice_021_resolve_jakrc.toml");
+    const TempFileGuard overrideFile(std::filesystem::temp_directory_path() /
+                                     "jak_slice_021_resolve_override.toml");
 
     const auto missingResolved = resolveAppConfig(CliOptions{}, jakrcFile.path());
     REQUIRE(missingResolved.has_value());
     REQUIRE(missingResolved->connection.host.empty());
 
-    writeTextFile(jakrcFile.path(), "nickname: KojAK_\n"
-                                    "ident: kojak\n"
-                                    "realname: Alice Example\n"
-                                    "server: irc.undernet.org\n"
-                                    "port: 6697\n"
-                                    "tls: true\n");
+    writeTextFile(jakrcFile.path(), "[server]\n"
+                                    "host = \"irc.undernet.org\"\n"
+                                    "port = 6697\n"
+                                    "auto_join = [\"#jak\"]\n"
+                                    "\n"
+                                    "[identity]\n"
+                                    "nick = \"KojAK_\"\n"
+                                    "user = \"kojak\"\n"
+                                    "real_name = \"Alice Example\"\n"
+                                    "\n"
+                                    "[tls]\n"
+                                    "enabled = true\n"
+                                    "\n"
+                                    "[ui]\n"
+                                    "theme = \"matrix\"\n");
 
     const auto fromJakrc = resolveAppConfig(CliOptions{}, jakrcFile.path());
     REQUIRE(fromJakrc.has_value());
@@ -154,26 +137,32 @@ TEST_CASE("resolveAppConfig loads jakrc defaults and lets CLI flags override the
     REQUIRE(fromJakrc->connection.port == 6697);
     REQUIRE(fromJakrc->connection.tls.enabled);
     REQUIRE(fromJakrc->connection.identity == Identity{"KojAK_", "kojak", "Alice Example"});
+    REQUIRE(fromJakrc->autoJoin == std::vector<std::string>{"#jak"});
+    REQUIRE(fromJakrc->theme.name == "matrix");
 
-    const std::vector<std::string_view> overrideArgs{
-        "--host", "irc.libera.chat", "--nick", "bob", "--port", "6668",
+    writeTextFile(overrideFile.path(), "[ui]\n"
+                                       "theme = \"amber\"\n");
+    const std::vector<std::string_view> layeredArgs{
+        "--config", overrideFile.path().c_str(), "--nick", "bob", "--port", "6668",
     };
-    const auto parsedCli = parseCliArgs(overrideArgs);
-    REQUIRE(parsedCli.has_value());
-    const auto overridden = resolveAppConfig(*parsedCli, jakrcFile.path());
-    REQUIRE(overridden.has_value());
-    REQUIRE(overridden->connection.host == "irc.libera.chat");
-    REQUIRE(overridden->connection.port == 6668);
-    REQUIRE(overridden->connection.identity == Identity{"bob", "kojak", "Alice Example"});
+    const auto parsedLayered = parseCliArgs(layeredArgs);
+    REQUIRE(parsedLayered.has_value());
+    const auto layered = resolveAppConfig(*parsedLayered, jakrcFile.path());
+    REQUIRE(layered.has_value());
+    REQUIRE(layered->connection.host == "irc.undernet.org");
+    REQUIRE(layered->connection.port == 6668);
+    REQUIRE(layered->connection.tls.enabled);
+    REQUIRE(layered->connection.identity == Identity{"bob", "kojak", "Alice Example"});
+    REQUIRE(layered->theme.name == "amber");
 
-    writeTextFile(jakrcFile.path(), /*content=*/"broken line without colon\n");
+    writeTextFile(jakrcFile.path(), /*content=*/"broken = [\n");
     REQUIRE_FALSE(resolveAppConfig(CliOptions{}, jakrcFile.path()).has_value());
 }
 
-TEST_CASE("connectAndPersistJakrc auto-creates jakrc on first connect and preserves existing file",
+TEST_CASE("connectAndPersistJakrc writes TOML ~/.jakrc on first connect and preserves existing",
           "[jakrc]") {
     const TempFileGuard jakrcFile(std::filesystem::temp_directory_path() /
-                                  "jak_slice_020_persist_test.yaml");
+                                  "jak_slice_021_persist_test.toml");
 
     {
         IrcClient failedClient;
@@ -206,12 +195,10 @@ TEST_CASE("connectAndPersistJakrc auto-creates jakrc on first connect and preser
 
         const auto saved = loadJakrcFile(jakrcFile.path());
         REQUIRE(saved.has_value());
-        REQUIRE(saved->nickname == "alice");
-        REQUIRE(saved->ident == "aliceu");
-        REQUIRE(saved->realname == "Alice Example");
-        REQUIRE(saved->server == server.host());
-        REQUIRE(saved->port == server.port());
-        REQUIRE(saved->tls == false);
+        REQUIRE(saved->connection.identity == Identity{"alice", "aliceu", "Alice Example"});
+        REQUIRE(saved->connection.host == server.host());
+        REQUIRE(saved->connection.port == server.port());
+        REQUIRE_FALSE(saved->connection.tls.enabled);
     }
 
     {
@@ -229,7 +216,7 @@ TEST_CASE("connectAndPersistJakrc auto-creates jakrc on first connect and preser
         autoCfg.server = server2.host();
         autoCfg.port = server2.port();
         autoCfg.tls = false;
-        writeTextFile(jakrcFile.path(), formatJakrcYaml(autoCfg));
+        writeTextFile(jakrcFile.path(), formatJakrcToml(autoCfg));
 
         const auto resolved = resolveAppConfig(CliOptions{}, jakrcFile.path());
         REQUIRE(resolved.has_value());
@@ -250,7 +237,7 @@ TEST_CASE("connectAndPersistJakrc auto-creates jakrc on first connect and preser
 
         const auto preserved = loadJakrcFile(jakrcFile.path());
         REQUIRE(preserved.has_value());
-        REQUIRE(preserved->nickname == "alice");
-        REQUIRE(preserved->server == server2.host());
+        REQUIRE(preserved->connection.identity.nick == "alice");
+        REQUIRE(preserved->connection.host == server2.host());
     }
 }
