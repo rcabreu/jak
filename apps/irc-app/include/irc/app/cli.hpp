@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <span>
@@ -45,7 +46,9 @@ struct CliError {
 [[nodiscard]] std::expected<CliOptions, CliError>
 parseCliArgs(std::span<const std::string_view> args);
 
-[[nodiscard]] std::expected<AppConfig, CliError> resolveAppConfig(const CliOptions &options);
+[[nodiscard]] std::expected<AppConfig, CliError>
+resolveAppConfig(const CliOptions &options,
+                 const std::optional<std::filesystem::path> &jakrcPath = std::nullopt);
 
 using ClipboardWriter = std::function<bool(std::string_view text)>;
 
@@ -55,7 +58,9 @@ using ClipboardWriter = std::function<bool(std::string_view text)>;
 
 [[nodiscard]] bool copyToSystemClipboard(std::string_view text);
 
-[[nodiscard]] bool dispatchUiAction(IrcClient &client, const irc::tui::UiAction &action,
-                                    ClipboardWriter copyWriter = {});
+[[nodiscard]] bool
+dispatchUiAction(IrcClient &client, const irc::tui::UiAction &action,
+                 ClipboardWriter copyWriter = {},
+                 const std::optional<std::filesystem::path> &jakrcPath = std::nullopt);
 
 }

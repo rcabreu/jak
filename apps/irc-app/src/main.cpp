@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstddef>
 #include <ctime>
+#include <filesystem>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -11,6 +12,7 @@
 
 #include <irc/app/cli.hpp>
 #include <irc/app/client.hpp>
+#include <irc/app/jakrc.hpp>
 #include <irc/core/version.hpp>
 #include <irc/proto/version.hpp>
 #include <irc/tui/banner.hpp>
@@ -83,14 +85,17 @@ struct UpdateCallbackGuard {
     ~UpdateCallbackGuard() { client.setOnUpdate({}); }
 };
 
-int runInteractive(const irc::app::AppConfig &config) {
+int runInteractive(const irc::app::AppConfig &config,
+                   const std::optional<std::filesystem::path> &jakrcPath) {
     irc::app::IrcClient client;
     client.setTheme(config.theme);
     const irc::tui::StartupBanner banner = irc::tui::randomStartupBanner();
     if (!config.connection.host.empty()) {
         irc::app::ConnectConfig connection = config.connection;
         connection.startupBanner = banner.lines;
-        if (const auto connected = client.connect(std::move(connection)); !connected.has_value()) {
+        if (const auto connected =
+                irc::app::connectAndPersistJakrc(client, std::move(connection), jakrcPath);
+            !connected.has_value()) {
             std::cerr << "Error: " << connectErrorMessage(connected.error()) << '\n';
             return 1;
         }
@@ -103,8 +108,9 @@ int runInteractive(const irc::app::AppConfig &config) {
         [&client](std::string_view inputText, std::size_t) {
             return client.viewState(currentClockText(), inputText);
         },
-        [&client, &exitedViaSubmit](const irc::tui::UiAction &action) {
-            const bool shouldExit = irc::app::dispatchUiAction(client, action);
+        [&client, &jakrcPath, &exitedViaSubmit](const irc::tui::UiAction &action) {
+            const bool shouldExit =
+                irc::app::dispatchUiAction(client, action, /*copyWriter=*/{}, jakrcPath);
             if (shouldExit && action.kind == irc::tui::UiActionKind::SubmitInput) {
                 exitedViaSubmit = true;
             }
@@ -137,10 +143,11 @@ int main(int argc, char **argv) {
     if (const auto exitCode = handleImmediateModes(*parsed, args.size()); exitCode.has_value()) {
         return *exitCode;
     }
-    const auto resolved = irc::app::resolveAppConfig(*parsed);
+    const auto jakrcPath = irc::app::defaultJakrcPath();
+    const auto resolved = irc::app::resolveAppConfig(*parsed, jakrcPath);
     if (!resolved.has_value()) {
         std::cerr << "Error: " << resolved.error().message << '\n';
         return 1;
     }
-    return runInteractive(*resolved);
+    return runInteractive(*resolved, jakrcPath);
 }
